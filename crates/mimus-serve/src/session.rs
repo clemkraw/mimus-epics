@@ -50,19 +50,20 @@ pub struct SessionConfig {
     pub tick_us: u64,
     /// Maximum number of queued bytes before the drop policy takes effect.
     ///
-    /// Models the monitor queue depth of an IOC. Under
-    /// [`Backpressure::Ioc`], the most a connection may have waiting before
-    /// MIMUS closes it: an IOC has no such limit, and runs out of memory
-    /// instead.
+    /// Models the monitor queue depth of an IOC. Under either `ioc`
+    /// policy, the most a connection may have waiting before MIMUS closes
+    /// it: an IOC before PVXS 1.5.0 has no such limit, and runs out of
+    /// memory instead.
     pub high_water: usize,
-    /// Under [`Backpressure::Ioc`], how long a connection may go without a
+    /// Under either `ioc` policy, how long a connection may go without a
     /// message from the client, or without the client taking anything MIMUS
     /// has for it, before MIMUS closes it: `EPICS_PVA_CONN_TMO`'s 40 s in
     /// PVXS.
     pub conn_timeout: Duration,
     /// Under [`Backpressure::Ioc`], the bytes a connection's send buffer may
-    /// hold before a message from the client suspends it. `None` takes
-    /// twice the socket's send buffer, as PVXS does.
+    /// hold before its subscriptions keep their updates; under
+    /// [`Backpressure::Ioc14`], before a message from the client suspends
+    /// it. `None` takes twice the socket's send buffer, as PVXS does.
     pub send_limit: Option<usize>,
     /// The socket's send buffer, fixed. `None` leaves the system's, which
     /// grows with the connection, to megabytes on a fast one, as an IOC's
@@ -305,7 +306,7 @@ struct Monitor {
     /// Alarm transitions sent on this monitor: the place in the alarm
     /// variant's recorded transitions, replayed in the order observed.
     alarm_step: u64,
-    /// Under [`Backpressure::Ioc`], the updates this monitor's queue holds
+    /// Under either `ioc` policy, the updates this monitor's queue holds
     /// before the newest is written over the last: the client's
     /// `queueSize`, 4 if it asks for none, as in PVXS.
     limit: u32,
@@ -313,7 +314,7 @@ struct Monitor {
     waiting: bool,
 }
 
-/// An update a subscription holds, under [`Backpressure::Ioc`], because it
+/// An update a subscription holds, under either `ioc` policy, because it
 /// cannot be sent yet: its connection is suspended, or the client has given
 /// no credit for it. It is rendered when sent, from what it was due with.
 #[derive(Debug, Clone, Copy)]
@@ -352,11 +353,11 @@ pub enum SessionEnd {
     /// The connection's virtual IOC went down in a scenario.
     IocDown,
     /// The client did not validate the connection within the connection
-    /// timeout. Or, under [`Backpressure::Ioc`]: it sent nothing, or took
+    /// timeout. Or, under either `ioc` policy: it sent nothing, or took
     /// nothing MIMUS had for it, for that timeout, and MIMUS closed the
     /// connection as a PVXS IOC does.
     TimedOut,
-    /// Under [`Backpressure::Ioc`]: more waited for the client than the
+    /// Under either `ioc` policy: more waited for the client than the
     /// high-water mark allows.
     Overflow,
     /// The run ended.
@@ -458,16 +459,21 @@ pub struct Session {
     stuck_since: Option<Instant>,
     /// Since when the connection has been behind, if it is.
     behind_since: Option<Instant>,
-    /// Under [`Backpressure::Ioc`]: when the client last sent anything.
+    /// Under either `ioc` policy: when the client last sent anything.
     last_read: Instant,
-    /// Under [`Backpressure::Ioc`]: the bytes the outbox may hold before a
-    /// message from the client suspends the connection.
+    /// Under [`Backpressure::Ioc`]: the bytes the outbox may hold before
+    /// the subscriptions keep their updates, or, under
+    /// [`Backpressure::Ioc14`], before a message from the client suspends
+    /// the connection.
     send_limit: usize,
     /// Under [`Backpressure::Ioc`]: whether the connection has stopped
-    /// taking updates from its subscriptions, and reading, until the client
-    /// catches up.
+    /// taking updates from its subscriptions until less waits for the
+    /// client. Under [`Backpressure::Ioc14`] it also stops reading.
     suspended: bool,
-    /// Under [`Backpressure::Ioc`]: what each subscription holds.
+    /// Whether a suspended connection stops reading, as PVXS did before
+    /// 1.5.0.
+    reads_stop: bool,
+    /// Under either `ioc` policy: what each subscription holds.
     queues: HashMap<i32, VecDeque<Queued>>,
     /// Updates `queues` holds.
     queued: u64,
@@ -524,6 +530,7 @@ impl Session {
             last_read: Instant::now(),
             send_limit: usize::MAX,
             suspended: false,
+            reads_stop: false,
             queues: HashMap::new(),
             queued: 0,
             backlog: VecDeque::new(),
@@ -591,7 +598,8 @@ impl Session {
         // An IOC's limits: what its send buffer may hold before a message
         // from the client suspends the connection, and how long it waits on
         // a client before closing.
-        let ioc = self.cfg.backpressure == Backpressure::Ioc;
+        let ioc = self.cfg.backpressure.is_ioc();
+        self.reads_stop = self.cfg.backpressure == Backpressure::Ioc14;
         if let Some(bytes) = self.cfg.send_buffer {
             let _ = socket2::SockRef::from(&stream).set_send_buffer_size(bytes);
         }
@@ -658,12 +666,13 @@ impl Session {
                         break SessionEnd::TimedOut;
                     }
                 }
-                // A suspended connection reads nothing until the client has
-                // caught up, as a PVXS server stops reading.
+                // Under `ioc-1.4`, a suspended connection reads nothing until
+                // the client has caught up, as a PVXS server before 1.5.0
+                // stops reading.
                 //
                 // Waited for as readiness, as the socket's writability is:
                 // both only look at the socket, where a read would hold it.
-                readable = stream.readable(), if !self.suspended => {
+                readable = stream.readable(), if !(self.suspended && self.reads_stop) => {
                     let read = match readable {
                         Ok(()) => stream.try_read_buf(&mut self.inbox),
                         Err(e) => Err(e),
@@ -707,9 +716,13 @@ impl Session {
                             if let Err(e) = self.flush(&mut stream).await {
                                 break SessionEnd::Io(e);
                             }
-                            // A message from a client that has not taken
-                            // what waits for it suspends the connection.
-                            if ioc && !self.suspended && self.outbox.len() >= self.send_limit {
+                            // Under `ioc-1.4`, a message from a client that
+                            // has not taken what waits for it suspends the
+                            // connection.
+                            if self.reads_stop
+                                && !self.suspended
+                                && self.outbox.len() >= self.send_limit
+                            {
                                 self.suspended = true;
                                 self.counters.suspensions += 1;
                                 self.pending.suspensions += 1;
@@ -944,7 +957,7 @@ impl Session {
             // size, which PVXS takes as the first window.
             let credit = req.initial_credit(payload, order);
             // The queue the client asks for, read only where it is used.
-            let limit = if self.cfg.backpressure == Backpressure::Ioc {
+            let limit = if self.cfg.backpressure.is_ioc() {
                 payload
                     .get(MONITOR_REQUEST..)
                     .and_then(|request| self.request_types.queue_size(request, order))
@@ -1598,7 +1611,7 @@ impl Session {
         queued
     }
 
-    /// Posts one monitor update: sends it, or, under [`Backpressure::Ioc`],
+    /// Posts one monitor update: sends it, or, under either `ioc` policy,
     /// queues it when it cannot be sent yet.
     ///
     /// Used both by the scheduler and when a monitor starts. Keeping flow
@@ -1606,7 +1619,15 @@ impl Session {
     /// paths behave consistently. The caller selects whether the update is
     /// the opening value, an ordinary update or an alarm transition.
     fn post(&mut self, request_id: i32, now: EpicsTime, shape: Shape) {
-        let ioc = self.cfg.backpressure == Backpressure::Ioc;
+        let ioc = self.cfg.backpressure.is_ioc();
+        // From PVXS 1.5.0, an update that falls due while the send buffer
+        // holds the limit stays with its subscription, whether the client
+        // reads or not.
+        if ioc && !self.reads_stop && !self.suspended && self.outbox.len() >= self.send_limit {
+            self.suspended = true;
+            self.counters.suspensions += 1;
+            self.pending.suspensions += 1;
+        }
         let strict = self.cfg.pipeline == Pipeline::Strict;
         let gain = self.stage.gain;
         let Some(mon) = self.monitors.get_mut(&request_id) else {
@@ -1719,10 +1740,11 @@ impl Session {
         }
     }
 
-    /// Serves the backlog of a suspended connection once its client has
-    /// taken half of what waited, as PVXS does when its send buffer drains:
-    /// monitor by monitor, in order, while the send buffer stays under the
-    /// limit. The connection reads again once it is under it.
+    /// Serves the backlog of a suspended connection once what waits for its
+    /// client has drained under the limit, or to half of it under
+    /// `ioc-1.4`, as PVXS does: monitor by monitor, in order, while the
+    /// send buffer stays under the limit. The connection takes updates
+    /// again, and under `ioc-1.4` reads again, once it is under it.
     fn resume(&mut self) {
         while self.outbox.len() < self.send_limit {
             let Some(request_id) = self.backlog.pop_front() else {
@@ -1929,13 +1951,18 @@ impl Session {
             // be dropped and counted as intended.
             Backpressure::Drop => self.write_ready(stream)?,
 
-            // Write what the socket takes, and keep the rest, without
-            // limit, as PVXS keeps it in its send buffer. A suspended
-            // connection takes its subscriptions' backlog once the client
-            // has taken half of what waited.
-            Backpressure::Ioc => loop {
+            // Write what the socket takes, and keep the rest, as PVXS keeps
+            // it in its send buffer. A suspended connection takes its
+            // subscriptions' backlog once what waits has drained under the
+            // limit, or to half of it under `ioc-1.4`.
+            Backpressure::Ioc | Backpressure::Ioc14 => loop {
                 self.write_ready(stream)?;
-                if self.suspended && self.outbox.len() <= self.send_limit / 2 {
+                let resume_at = if self.reads_stop {
+                    self.send_limit / 2
+                } else {
+                    self.send_limit.saturating_sub(1)
+                };
+                if self.suspended && self.outbox.len() <= resume_at {
                     let before = self.outbox.len();
                     self.resume();
                     if self.outbox.len() > before {
@@ -2018,11 +2045,12 @@ impl Session {
     }
 
     /// Whether the client has sent nothing, or taken nothing waiting for
-    /// it, for the connection timeout. A suspended connection does not
-    /// read, and does not count the client's silence against it.
+    /// it, for the connection timeout. A connection suspended under
+    /// `ioc-1.4` does not read, and does not count the client's silence
+    /// against it.
     fn timed_out(&self) -> bool {
         let limit = self.cfg.conn_timeout;
-        (!self.suspended && self.last_read.elapsed() >= limit)
+        (!(self.suspended && self.reads_stop) && self.last_read.elapsed() >= limit)
             || self.stuck_since.is_some_and(|t| t.elapsed() >= limit)
     }
 
