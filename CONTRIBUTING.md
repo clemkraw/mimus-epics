@@ -13,6 +13,7 @@ Thank you for your interest in contributing to MIMUS. This document explains how
 - [Pull Request Process](#pull-request-process)
 - [Testing](#testing)
 - [Documentation](#documentation)
+- [Releasing](#releasing)
 - [License](#license)
 
 ## Code of Conduct
@@ -193,6 +194,17 @@ MIMUS_FUZZ_SESSIONS=3000 cargo test --release -p mimus-serve --test wire a_sessi
 
 - **Code docs:** Use `///` for public items. Run `cargo doc --workspace --no-deps --open` to check the rendering.
 - **README:** The root README covers usage; the catalogue README covers what calibration reaches and how to check it. Keep the two consistent with the code.
+
+## Releasing
+
+A release is a tag. Set the new version in the root `Cargo.toml`, commit it with the `Cargo.lock` it changes, merge, then tag the merge on `main` and push the tag:
+
+```bash
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+[`release.yml`](.github/workflows/release.yml) refuses a tag that does not match `Cargo.toml`, then tests, builds the Linux binaries for x86_64 and aarch64 against glibc 2.17, runs each on its own architecture inside CentOS 7, pushes the image to `ghcr.io/clemkraw/mimus-epics`, and publishes the release with the archives, `SHA256SUMS` and signed provenance. A tag with a hyphen, `v0.2.0-rc1`, makes a pre-release. To check the workflow without publishing, run it by hand from the Actions tab: it does everything but push and publish.
 
 ## License
 

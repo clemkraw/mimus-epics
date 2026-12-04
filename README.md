@@ -9,6 +9,7 @@
   <p align="center">
     <a href="#why">Why</a> •
     <a href="#how-it-works">How it works</a> •
+    <a href="#install">Install</a> •
     <a href="#quick-start">Quick start</a> •
     <a href="#usage">Usage</a> •
     <a href="#performance">Performance</a> •
@@ -92,18 +93,45 @@ This is what makes fidelity a verified property rather than a claim - see [Fidel
 
 Emission runs on a timing wheel. At each tick, the channels due in that bucket have their compiled template copied into the connection's write buffer with the value and timestamp slots written in place.
 
+## Install
+
+Each release has Linux binaries for x86_64 and aarch64. They run on any distribution with glibc 2.17 or later, from CentOS 7 on, and need nothing else:
+
+```bash
+v=0.1.0; arch=x86_64                 # or aarch64
+url=https://github.com/clemkraw/mimus-epics/releases/download/v$v
+curl -LO $url/mimus-$v-$arch-linux.tar.gz -LO $url/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf mimus-$v-$arch-linux.tar.gz
+sudo install -m 755 mimus-$v-$arch-linux/mimus /usr/local/bin/   # or anywhere on your PATH
+mimus --version
+```
+
+The archive also holds the catalogue and the example scenarios. `gh attestation verify mimus-$v-$arch-linux.tar.gz --repo clemkraw/mimus-epics` checks that the release workflow of this repository built it. On Windows, the Linux binary runs under WSL 2.
+
+The same binaries come as a container image, for amd64 and arm64, with the catalogue and the scenarios under `/usr/share/mimus`:
+
+```bash
+docker run --rm --network host -v "$PWD:/work" --user "$(id -u):$(id -g)" \
+    ghcr.io/clemkraw/mimus-epics:0.1.0 serve --profile profile.json --pvs 100000 --rate-hz 10
+```
+
+Host networking is the simple case: each virtual IOC listens on a port of its own, and UDP search answers on the host's interfaces. `--user` lets MIMUS write into the directory mounted on `/work`, a profile or a report.
+
+From source, with the Rust pinned in [`rust-toolchain.toml`](rust-toolchain.toml): `cargo build --release` gives `target/release/mimus`, and `docker build -t mimus .` the image.
+
 ## Quick start
 
 ```bash
-# 0 · build (no EPICS needed)
-cargo build --release
+# 0 · install mimus (see Install), or build it: cargo build --release puts it
+#     in target/release. No EPICS is needed for either.
 
 # 1 · start the reference IOC with the catalogue, and let its arrays fill
 softIocPVX -S -d catalogue/catalogue.db -d catalogue/catalogue-groups.db &
 sleep 70
 
 # 2 · calibrate; the versions go into the profile's manifest (pvxinfo -V prints them)
-./target/release/mimus calibrate --addr 127.0.0.1:5075 \
+mimus calibrate --addr 127.0.0.1:5075 \
     --channels catalogue/channels.txt \
     --catalogue catalogue/catalogue.db --catalogue catalogue/catalogue-groups.db \
     --pvxs-version <PVXS version> --epics-version <EPICS base version> \
@@ -111,11 +139,11 @@ sleep 70
 kill %1                     # the reference IOC is no longer needed
 
 # 3 · see what was learned
-./target/release/mimus inspect profile.json
+mimus inspect profile.json
 
 # 4 · serve 100 000 double channels at 10 Hz from 4 virtual IOCs
 #     (without --mix, every template in the profile is served in equal shares)
-./target/release/mimus serve --profile profile.json \
+mimus serve --profile profile.json \
     --iocs 4 --pvs 100000 --rate-hz 10 --mix ntscalar_f64 --search-port 0
 
 # 5 · in another terminal, read and write them with the PVXS tools
@@ -499,7 +527,7 @@ The work MIMUS does per update is small and constant:
 
 ### Measuring it
 
-The [`bench`](bench) directory measures MIMUS against `softIocPVX` on the same machine. The `softIocPVX` side runs `calc` records whose value changes, and so posts, on every scan, 25 000 to a process as the reference facility runs them. It needs Linux, `python3`, a PVXS build (`PVXS_BIN`, default `/opt/epics/pvxs/bin/linux-x86_64`), a release build of MIMUS and a calibrated profile.
+The [`bench`](bench) directory measures MIMUS against `softIocPVX` on the same machine. The `softIocPVX` side runs `calc` records whose value changes, and so posts, on every scan, 25 000 to a process as the reference facility runs them. It needs Linux, `python3`, a PVXS build (`PVXS_BIN`, default `/opt/epics/pvxs/bin/linux-x86_64`), MIMUS (`MIMUS_BIN`, default `target/release/mimus`, so a release build or a released binary) and a calibrated profile.
 
 | File | What it does |
 |---|---|
@@ -508,7 +536,7 @@ The [`bench`](bench) directory measures MIMUS against `softIocPVX` on the same m
 | `bench-selftest.sh` | Checks the benchmark's own consumer against a fake server whose true frame count is known, in eleven shapes from a steady stream to a silent server, then the validator, the cpu tracer and the report against inputs whose answer is known. `bench.sh` runs it first and refuses to start if it fails |
 
 ```bash
-cargo build --release
+cargo build --release                         # or MIMUS_BIN=/path/to/mimus for a released binary
 sudo cpupower frequency-set -g performance    # optional; the governor is recorded either way
 bench/bench.sh --profile profile.json --reps 5     # about eleven hours; --quick for a short check
 bench/bench.sh --report bench-YYYYMMDD-HHMMSS      # print the report of a finished run again
@@ -577,7 +605,7 @@ cargo build --release
 cargo test --workspace
 ```
 
-No EPICS base, no PVXS, no C++ toolchain. The Rust version is pinned in [`rust-toolchain.toml`](rust-toolchain.toml). Continuous integration checks formatting, Clippy and the documentation with warnings denied, and runs the whole test suite, in a Debian 13 container. A `softIocPVX` is needed only for `mimus calibrate` and the benchmark, and a C++ compiler only for the reference server for images; see the [PVXS documentation](https://epics-base.github.io/pvxs/). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
+No EPICS base, no PVXS, no C++ toolchain. The Rust version is pinned in [`rust-toolchain.toml`](rust-toolchain.toml). A tag `vX.Y.Z` makes [`release.yml`](.github/workflows/release.yml) test, build the binaries and the image of [Install](#install), check that the binaries run on CentOS 7 on both architectures, and publish them with their checksums and signed provenance. Continuous integration checks formatting, Clippy and the documentation with warnings denied, and runs the whole test suite, in a Debian 13 container. A `softIocPVX` is needed only for `mimus calibrate` and the benchmark, and a C++ compiler only for the reference server for images; see the [PVXS documentation](https://epics-base.github.io/pvxs/). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Related work
 
