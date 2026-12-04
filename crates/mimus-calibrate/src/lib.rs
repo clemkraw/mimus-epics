@@ -16,10 +16,10 @@
 //! change. Where the documentation says MIMUS learns a template, it means
 //! this: observed, extracted, and checked against what was observed.
 //!
-//! MIMUS is independent of the PVXS version because it does not depend on
-//! PVXS internals or version-specific semantics. If PVXS changes the bytes
-//! it sends, MIMUS observes the difference and generates a corresponding
-//! template without requiring code changes.
+//! The code depends on no PVXS internals and no version-specific semantics:
+//! if PVXS changes the bytes it sends, a new calibration observes the
+//! difference and templates it, with no change to MIMUS. A profile, on the
+//! other hand, holds what one PVXS sent, and its manifest records which.
 
 pub mod build;
 pub mod client;
