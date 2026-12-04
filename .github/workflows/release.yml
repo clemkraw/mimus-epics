@@ -1,0 +1,213 @@
+name: release
+
+# A tag vX.Y.Z publishes MIMUS X.Y.Z: Linux binaries for x86_64 and aarch64
+# that run on glibc 2.17 and later, their checksums and signed provenance, and
+# a container image of the same binaries for both on GitHub Container Registry.
+# Run by hand, it builds and checks everything and publishes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  IMAGE: ghcr.io/${{ github.repository }}
+  # The glibc the binaries are linked against: CentOS 7 and every later Linux,
+  # and an image that has it, which they are run in before anything is published.
+  GLIBC: "2.17"
+  OLD_GLIBC_IMAGE: centos:7
+  ZIG_VERSION: "0.17.1"
+  ZIGBUILD_VERSION: "0.24.1"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Version
+        id: version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::tag $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+
+      - name: Toolchain
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Zig links against an old glibc, and cross-links aarch64, with no
+      # container and no cross toolchain.
+      - name: Zig and cargo-zigbuild
+        run: |
+          python3 -m venv "$RUNNER_TEMP/zig"
+          "$RUNNER_TEMP/zig/bin/pip" install --quiet "ziglang==$ZIG_VERSION"
+          echo "$RUNNER_TEMP/zig/bin" >> "$GITHUB_PATH"
+          cargo install --locked "cargo-zigbuild@$ZIGBUILD_VERSION"
+
+      - name: Test
+        run: cargo test --locked --workspace --all-features
+
+      - name: Build
+        run: |
+          for arch in x86_64 aarch64; do
+            cargo zigbuild --release --locked --bin mimus --target "$arch-unknown-linux-gnu.$GLIBC"
+          done
+
+      - name: Check the glibc the binaries need
+        run: |
+          for arch in x86_64 aarch64; do
+            newest=$(readelf --dyn-syms --wide "target/$arch-unknown-linux-gnu/release/mimus" \
+              | grep -o 'GLIBC_[0-9][0-9.]*' | sort -uV | tail -n 1)
+            echo "$arch: $newest"
+            if [ "$(printf '%s\n' "$newest" "GLIBC_$GLIBC" | sort -V | tail -n 1)" != "GLIBC_$GLIBC" ]; then
+              echo "::error::the $arch binary needs $newest, newer than glibc $GLIBC"
+              exit 1
+            fi
+          done
+
+      - name: Package
+        run: |
+          version=${{ steps.version.outputs.version }}
+          epoch=$(git log -1 --format=%ct)
+          mkdir -p pkg dist/docker
+          for pair in x86_64:amd64 aarch64:arm64; do
+            arch=${pair%%:*}
+            name="mimus-$version-$arch-linux"
+            mkdir -p "pkg/$name" "dist/docker/${pair##*:}"
+            cp "target/$arch-unknown-linux-gnu/release/mimus" "pkg/$name/"
+            cp -r LICENSE README.md catalogue scenarios "pkg/$name/"
+            tar -C pkg --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
+              -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
+            cp "target/$arch-unknown-linux-gnu/release/mimus" "dist/docker/${pair##*:}/mimus"
+          done
+          (cd dist && sha256sum ./*.tar.gz | sed 's# \./# #' > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist
+          if-no-files-found: error
+
+  # Each binary run on its own architecture, here and inside an image with the
+  # oldest glibc it claims.
+  smoke:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x86_64 }
+          - { runner: ubuntu-24.04-arm, arch: aarch64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Checksums
+        run: cd dist && sha256sum -c SHA256SUMS
+
+      - name: Run, here and on glibc 2.17
+        run: |
+          name="mimus-${{ needs.build.outputs.version }}-${{ matrix.arch }}-linux"
+          tar -xzf "dist/$name.tar.gz"
+          "$name/mimus" --version
+          docker run --rm -v "$PWD/$name:/m:ro" "$OLD_GLIBC_IMAGE" sh -ec '
+            /m/mimus --version
+            /m/mimus demo-profile --out /tmp/demo.json
+            /m/mimus inspect /tmp/demo.json
+            /m/mimus serve -p /tmp/demo.json --pvs 100 --rate-hz 10 --duration-s 2 --search-port 0'
+
+  # On a tag: attest, push the image, then publish the release. By hand: build
+  # the image for both platforms, and push nothing.
+  publish:
+    needs: [build, smoke]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    env:
+      TAGGED: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+
+      - name: Attest the archives
+        if: env.TAGGED == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-path: dist/*.tar.gz
+
+      - uses: docker/setup-buildx-action@v4
+
+      - if: env.TAGGED == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      # The image takes the binaries above, not a build of its own.
+      - id: push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          build-contexts: dist=dist/docker
+          platforms: linux/amd64,linux/arm64
+          push: ${{ env.TAGGED == 'true' }}
+          sbom: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+      - name: Attest the image
+        if: env.TAGGED == 'true'
+        uses: actions/attest@v4
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Release
+        if: env.TAGGED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=()
+          [[ "$GITHUB_REF_NAME" == *-* ]] && prerelease=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS \
+            --verify-tag --generate-notes "${prerelease[@]}" \
+            --title "MIMUS ${{ needs.build.outputs.version }}"
