@@ -35,10 +35,14 @@ softIocPVX -S -d catalogue/catalogue.db -d catalogue/catalogue-groups.db
 The reference IOC is `softIocPVX`, never `softIocPVA`.
 
 This is a correctness constraint, not a preference. QSRV1 (pvAccessCPP) and
-QSRV2 (PVXS) do not put the same bytes on the wire for the same record:
-field composition and changed-set conventions differ. A template extracted
-against one is wrong against the other, and the bytes decode into something
-plausible either way, so nothing downstream notices.
+QSRV2 (PVXS) do not describe the same record with the same type: with EPICS
+base 7.0.8.1, QSRV1 gives a `longin`'s limits as `double` where QSRV2 gives
+`int32_t`, adds display limits and a `control` structure to a `stringin`,
+and names other structures. A template extracted against one is wrong
+against the other, and the bytes decode into something plausible either
+way, so nothing downstream notices. `mimus calibrate` cannot observe a
+QSRV1 IOC in any case: it searches over its TCP connection, and QSRV1
+answers searches only by UDP.
 
 ## What "coverage" means here
 
