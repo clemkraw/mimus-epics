@@ -730,11 +730,11 @@ fn run_serve(args: ServeArgs) -> i32 {
     // served drops what a real IOC's would hold.
     if args.backpressure == Backpressure::Drop
         && let Some(largest) = fleet
-        .instances
-        .iter()
-        .map(|i| &fleet.templates[usize::from(i.template)])
-        .filter(|t| !t.is_static())
-        .max_by_key(|t| t.max_len())
+            .instances
+            .iter()
+            .map(|i| &fleet.templates[usize::from(i.template)])
+            .filter(|t| !t.is_static())
+            .max_by_key(|t| t.max_len())
         && 2 * monitor_message(largest) > high_water
     {
         let message = monitor_message(largest);
@@ -965,7 +965,7 @@ fn run_serve(args: ServeArgs) -> i32 {
                 Arc::clone(&fleet),
                 endpoints,
             )
-                .await
+            .await
             {
                 Ok(r) => {
                     let r = Arc::new(match &cfg.stages {
@@ -1124,9 +1124,9 @@ fn same_shape(a: &mimus_profile::Template, b: &mimus_profile::Template) -> bool 
     a.chunks == b.chunks
         && a.slots.len() == b.slots.len()
         && a.slots
-        .iter()
-        .zip(&b.slots)
-        .all(|(x, y)| x.id == y.id && x.width == y.width && x.role == y.role)
+            .iter()
+            .zip(&b.slots)
+            .all(|(x, y)| x.id == y.id && x.width == y.width && x.role == y.role)
 }
 
 fn run_inspect(path: &std::path::Path, diff: Option<&std::path::Path>) -> i32 {
