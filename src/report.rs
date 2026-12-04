@@ -111,11 +111,19 @@ pub fn print_banner(
         run.backpressure
     );
     if let Some(timeout) = run.conn_timeout_s {
-        out!(
-            "  as a PVXS IOC: what a client does not read is kept, up to {} a connection; \
-             a connection silent for {timeout} s is closed",
-            size(run.high_water)
-        );
+        if run.backpressure == "ioc-1.4" {
+            out!(
+                "  as a PVXS IOC before 1.5.0: what a client does not read is kept, up to {} \
+                 a connection; a connection silent for {timeout} s is closed",
+                size(run.high_water)
+            );
+        } else {
+            out!(
+                "  as a PVXS IOC: past twice the socket's send buffer waiting for a client, \
+                 each subscription keeps its last updates, the newest written over the last; \
+                 a connection silent for {timeout} s is closed"
+            );
+        }
     }
     if let Some((per_hour, channels)) = run.alarms {
         out!(

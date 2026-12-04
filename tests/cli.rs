@@ -646,8 +646,8 @@ fn the_ioc_policy_is_announced_and_what_it_counts_reported() {
     assert!(o.status.success(), "{out}");
     assert!(
         out.contains(
-            "as a PVXS IOC: what a client does not read is kept, up to 256 MiB a \
-             connection; a connection silent for 40 s is closed"
+            "as a PVXS IOC: past twice the socket's send buffer waiting for a client, \
+             each subscription keeps its last updates"
         ),
         "{out}"
     );
@@ -668,13 +668,14 @@ fn the_ioc_policy_is_announced_and_what_it_counts_reported() {
     }
     assert_eq!(r["behind_s"], 0.0);
 
-    // A timeout shorter than a client's echo closes clients that are well.
+    // A timeout shorter than a client's echo closes clients that are well,
+    // under the policy of either PVXS.
     let o = mimus(&[
         "serve",
         "-p",
         demo.to_str().unwrap(),
         "--backpressure",
-        "ioc",
+        "ioc-1.4",
         "--conn-timeout-s",
         "6",
         "--base-port",
@@ -688,6 +689,13 @@ fn the_ioc_policy_is_announced_and_what_it_counts_reported() {
     assert!(o.status.success(), "{out}");
     assert!(out.contains("EPICS_PVA_CONN_TMO=6 too"), "{out}");
     assert!(out.contains("every 3.0 s"), "{out}");
+    assert!(
+        out.contains(
+            "as a PVXS IOC before 1.5.0: what a client does not read is kept, up to \
+             256 MiB a connection; a connection silent for 6 s is closed"
+        ),
+        "{out}"
+    );
     // Elsewhere the option bounds only the handshake, and says so.
     let o = mimus(&[
         "serve",
@@ -974,8 +982,10 @@ fn what_a_client_reads_to_the_end_is_what_was_emitted_less_what_was_never_sent()
         ("block", None),
         ("drop", None),
         ("ioc", None),
+        ("ioc-1.4", None),
         ("drop", Some(Duration::from_millis(600))),
         ("ioc", Some(Duration::from_millis(600))),
+        ("ioc-1.4", Some(Duration::from_millis(600))),
     ] {
         let path = dir.path("report.json");
         let server = Server::start(&[

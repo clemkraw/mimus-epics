@@ -6,10 +6,14 @@
 #       --backpressure ioc --scenario scenarios/slow-client.toml
 #
 # Under --backpressure ioc, MIMUS treats the paused consumer as a PVXS IOC
-# does: it keeps what the consumer does not read, and closes a connection
-# silent for 40 s. The first pause is shorter than that, the second longer:
-# after it, the consumer has to reconnect and subscribe again. The report
-# gives, for each pause, how long MIMUS's connections took to catch up.
+# does from 1.5.0 on: once the buffers to the consumer are full, each
+# subscription keeps its last updates and writes the others over, and a
+# connection silent for 40 s is closed. Under --backpressure ioc-1.4, it
+# keeps everything the consumer does not read instead, as PVXS did before.
+# The first pause is shorter than the timeout, the second longer: after it,
+# the consumer has to reconnect and subscribe again. The report gives, for
+# each pause, what was written over and how long MIMUS's connections took
+# to catch up.
 
 name = "slow client"
 

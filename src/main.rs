@@ -238,20 +238,22 @@ struct ServeArgs {
     /// effective capacity. `drop` maintains the nominal rate and discards,
     /// and counts, the updates that do not fit, as intermediate values are
     /// lost when an IOC's monitor queue overflows. `ioc` does what a PVXS
-    /// IOC does: it keeps what a client does not read, writes the newest
-    /// update over the last in each subscription's queue of a client that
-    /// still talks while too much waits for it, and closes a connection
-    /// silent for `--conn-timeout-s`.
+    /// IOC does from PVXS 1.5.0 on: once twice the socket's send buffer
+    /// waits for a client, each subscription keeps four updates, writing
+    /// the newest over the last, and a connection silent for
+    /// `--conn-timeout-s` is closed. `ioc-1.4` does what one did before:
+    /// it keeps what a client does not read, and writes over in the queues
+    /// only of a client that still talks while too much waits for it.
     /// These modes answer different questions; published results must
     /// identify which one was used.
     #[arg(long, default_value = "block")]
     backpressure: Backpressure,
 
-    /// Under `--backpressure ioc`: seconds a connection may go without a
-    /// message from the client, or without the client taking anything
-    /// waiting for it, before MIMUS closes it. 40 by default, as in a PVXS
-    /// server. Under every policy, a connection that has not validated
-    /// within it is closed.
+    /// Under `--backpressure ioc` or `ioc-1.4`: seconds a connection may go
+    /// without a message from the client, or without the client taking
+    /// anything waiting for it, before MIMUS closes it. 40 by default, as
+    /// in a PVXS server. Under every policy, a connection that has not
+    /// validated within it is closed.
     #[arg(long = "conn-timeout-s")]
     conn_timeout_s: Option<f64>,
 
@@ -271,10 +273,10 @@ struct ServeArgs {
 
     /// Bytes allowed to queue on one connection before the drop policy
     /// discards updates: the stand-in for an IOC's monitor queue depth.
-    /// One megabyte by default. Under `--backpressure ioc`, the most a
-    /// connection may hold for a client that does not read before MIMUS
-    /// closes it, where an IOC would run out of memory: 256 megabytes by
-    /// default.
+    /// One megabyte by default. Under `--backpressure ioc` or `ioc-1.4`,
+    /// the most a connection may hold for a client that does not read
+    /// before MIMUS closes it, where a PVXS IOC before 1.5.0 would run out
+    /// of memory: 256 megabytes by default.
     #[arg(long = "high-water")]
     high_water: Option<usize>,
 
@@ -698,7 +700,7 @@ fn run_serve(args: ServeArgs) -> i32 {
     for (name, why) in fleet.unstamped_openings() {
         eprintln!("warning: {name}: opening message sent with its recorded timestamp: {why}");
     }
-    let ioc = args.backpressure == Backpressure::Ioc;
+    let ioc = args.backpressure.is_ioc();
     let high_water = args
         .high_water
         .unwrap_or(if ioc { 256 << 20 } else { 1 << 20 });
@@ -709,7 +711,7 @@ fn run_serve(args: ServeArgs) -> i32 {
     }
     if args.conn_timeout_s.is_some() && !ioc {
         eprintln!(
-            "warning: outside --backpressure ioc, --conn-timeout-s only bounds the \
+            "warning: outside --backpressure ioc and ioc-1.4, --conn-timeout-s only bounds the \
              wait for a new connection's validation"
         );
     }

@@ -3565,6 +3565,14 @@ fn ioc_config() -> SessionConfig {
     }
 }
 
+/// The same, with the policy of a PVXS IOC before 1.5.0.
+fn ioc14_config() -> SessionConfig {
+    SessionConfig {
+        backpressure: Backpressure::Ioc14,
+        ..ioc_config()
+    }
+}
+
 impl Client {
     /// Connects with a receive buffer of about `window` bytes, so that a
     /// client that stops reading leaves the server holding what follows.
@@ -3639,14 +3647,14 @@ async fn caught_up(totals: &mimus_serve::SharedCounters, within: Duration) -> bo
 }
 
 #[tokio::test]
-async fn the_ioc_policy_keeps_what_a_frozen_client_does_not_read() {
+async fn the_ioc_1_4_policy_keeps_what_a_frozen_client_does_not_read() {
     // A client stopped, or in a long pause, reads nothing and sends
-    // nothing. A PVXS IOC keeps what it has for it, with no limit, until
-    // the connection times out: when the client comes back, every update
-    // is there. Nothing is dropped or written over, and the session keeps
-    // its own cadence meanwhile.
+    // nothing. A PVXS IOC before 1.5.0 keeps what it has for it, with no
+    // limit, until the connection times out: when the client comes back,
+    // every update is there. Nothing is dropped or written over, and the
+    // session keeps its own cadence meanwhile.
     let f = fleet(80, 1);
-    let (addr, totals) = serve_counted(Arc::clone(&f), ioc_config()).await;
+    let (addr, totals) = serve_counted(Arc::clone(&f), ioc14_config()).await;
     let mut c = Client::connect_with_window(addr, 4096).await;
     c.handshake().await;
     let ids = c.subscribe_all(&f.names[..40]).await;
@@ -3676,15 +3684,16 @@ async fn the_ioc_policy_keeps_what_a_frozen_client_does_not_read() {
 }
 
 #[tokio::test]
-async fn a_slow_client_still_talking_suspends_the_connection_and_its_queues_write_over() {
+async fn under_ioc_1_4_a_slow_client_still_talking_suspends_the_connection() {
     // A client that falls behind but still sends, as an echo every fifteen
-    // seconds does, finds the IOC's send buffer over its limit: the IOC then
-    // stops reading, and each subscription keeps four updates, the newest
-    // written over the last, until the client has taken half of what waited.
+    // seconds does, finds the IOC's send buffer over its limit: a PVXS IOC
+    // before 1.5.0 then stops reading, and each subscription keeps four
+    // updates, the newest written over the last, until what waits has
+    // drained to half the limit.
     let f = fleet(80, 1);
     let cfg = SessionConfig {
         send_limit: Some(8 * 1024),
-        ..ioc_config()
+        ..ioc14_config()
     };
     let (addr, totals) = serve_counted(Arc::clone(&f), cfg).await;
     let mut c = Client::connect_with_window(addr, 4096).await;
@@ -3715,6 +3724,81 @@ async fn a_slow_client_still_talking_suspends_the_connection_and_its_queues_writ
             .is_some()
     );
     assert_eq!(totals.snapshot().dropped_backpressure, 0);
+}
+
+#[tokio::test]
+async fn the_ioc_policy_writes_over_for_a_frozen_client_once_the_limit_waits() {
+    // From PVXS 1.5.0, an IOC holds no more than its limit for a client that
+    // does not read, whether the client sends anything or not: past it,
+    // each subscription keeps four updates, the newest written over the
+    // last, until less waits. A client back from a pause finds a gap.
+    let f = fleet(80, 1);
+    let cfg = SessionConfig {
+        send_limit: Some(8 * 1024),
+        ..ioc_config()
+    };
+    let (addr, totals) = serve_counted(Arc::clone(&f), cfg).await;
+    let mut c = Client::connect_with_window(addr, 4096).await;
+    c.handshake().await;
+    let ids = c.subscribe_all(&f.names[..40]).await;
+
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(totals.behind(), 1, "the client is behind");
+    let counted = totals.snapshot();
+    assert!(
+        counted.suspensions >= 1,
+        "the limit was reached without a word from the client"
+    );
+    assert!(counted.squashed > 1000, "{} written over", counted.squashed);
+    assert!(
+        totals.backlog_peak() < 16 * 1024,
+        "{} bytes waited, past the limit",
+        totals.backlog_peak()
+    );
+
+    let updates = c
+        .collect_updates(ids[0], 100_000, Duration::from_millis(2500))
+        .await;
+    assert!(
+        widest_gap_ms(&updates) > 300,
+        "the updates written over leave a gap: {} ms",
+        widest_gap_ms(&updates)
+    );
+    assert!(caught_up(&totals, Duration::from_secs(2)).await);
+    assert_eq!(totals.snapshot().dropped_backpressure, 0);
+}
+
+#[tokio::test]
+async fn under_the_ioc_policy_a_connection_behind_still_reads() {
+    // PVXS 1.5.0 stopped suspending reads: a client far behind is still
+    // heard. Before it, the first message from such a client suspended the
+    // connection, and the next was not read until the client caught up.
+    for (policy, heard) in [(Backpressure::Ioc, 2), (Backpressure::Ioc14, 1)] {
+        let f = fleet(80, 1);
+        let cfg = SessionConfig {
+            send_limit: Some(8 * 1024),
+            backpressure: policy,
+            ..ioc_config()
+        };
+        let (addr, totals) = serve_counted(Arc::clone(&f), cfg).await;
+        let mut c = Client::connect_with_window(addr, 4096).await;
+        c.handshake().await;
+        let cid = c.create_channel(&f.names[0]).await.unwrap();
+        let request_id = c.monitor_init_pipelined(cid, 4).await;
+        c.subscribe_all(&f.names[1..40]).await;
+        c.monitor_start(cid, request_id).await;
+
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        c.monitor_ack(cid, request_id, 0, 1).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        c.monitor_ack(cid, request_id, 0, 1).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            totals.snapshot().pipeline_acks,
+            heard,
+            "acknowledgements read under {policy}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -3799,14 +3883,14 @@ async fn the_ioc_policy_closes_a_connection_silent_for_the_timeout() {
 }
 
 #[tokio::test]
-async fn the_ioc_policy_closes_a_connection_past_the_high_water_mark() {
-    // An IOC keeps what a client does not read until it runs out of memory;
-    // MIMUS stops at the high-water mark, closes, and counts what it never
-    // sent.
+async fn the_ioc_1_4_policy_closes_a_connection_past_the_high_water_mark() {
+    // An IOC before PVXS 1.5.0 keeps what a client does not read until it
+    // runs out of memory; MIMUS stops at the high-water mark, closes, and
+    // counts what it never sent.
     let f = fleet(80, 1);
     let cfg = SessionConfig {
         high_water: 64 * 1024,
-        ..ioc_config()
+        ..ioc14_config()
     };
     let (addr, totals) = serve_counted(Arc::clone(&f), cfg).await;
     let mut c = Client::connect_with_window(addr, 4096).await;
@@ -4044,7 +4128,12 @@ fn any_config(rng: &mut Rng) -> SessionConfig {
     SessionConfig {
         rate_mix: RateMix::uniform([1.0, 50.0, 500.0][rng.below(3)]),
         tick_us: 1000,
-        backpressure: [Backpressure::Block, Backpressure::Drop, Backpressure::Ioc][rng.below(3)],
+        backpressure: [
+            Backpressure::Block,
+            Backpressure::Drop,
+            Backpressure::Ioc,
+            Backpressure::Ioc14,
+        ][rng.below(4)],
         pipeline: if rng.chance(2) {
             mimus_serve::session::Pipeline::Strict
         } else {

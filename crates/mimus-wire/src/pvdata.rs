@@ -373,8 +373,6 @@ impl Descriptor {
         Ok(out)
     }
 
-    /// The bits of a top-level field and of its members, if the type has a
-    /// field of that name: `value` holds bits 1 to 5 of an NTEnum.
     /// The alarm severity a value carries, read from an NT type's
     /// `alarm.severity`: `None` if the type has none or the value does not
     /// carry it. `body` is a monitor update's, changed set and overrun set
@@ -395,6 +393,8 @@ impl Descriptor {
         })
     }
 
+    /// The bits of a top-level field and of its members, if the type has a
+    /// field of that name: `value` holds bits 1 to 5 of an NTEnum.
     pub fn field_bits(&self, name: &str) -> Option<Range<usize>> {
         let Kind::Struct { fields } = &self.root.kind else {
             return None;

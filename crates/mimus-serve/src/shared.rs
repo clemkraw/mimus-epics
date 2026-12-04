@@ -45,12 +45,13 @@ pub struct SharedCounters {
     sessions_dropped: AtomicU64,
     /// Sessions closed because a scenario took their virtual IOC down.
     sessions_closed_down: AtomicU64,
-    /// Sessions closed, under `--backpressure ioc`, because the client sent
-    /// nothing, or took nothing MIMUS had for it, for the timeout.
+    /// Sessions closed, under `--backpressure ioc` or `ioc-1.4`, because the
+    /// client sent nothing, or took nothing MIMUS had for it, for the
+    /// timeout.
     sessions_timed_out: AtomicU64,
-    /// Sessions closed, under `--backpressure ioc`, because more than the
-    /// high-water mark waited for the client: MIMUS's own limit, where an
-    /// IOC has none.
+    /// Sessions closed, under `--backpressure ioc` or `ioc-1.4`, because more
+    /// than the high-water mark waited for the client: MIMUS's own limit,
+    /// where an IOC before PVXS 1.5.0 has none.
     sessions_overflowed: AtomicU64,
     /// Connections currently behind: holding what the client's socket would
     /// not take yet, or suspended. A gauge.

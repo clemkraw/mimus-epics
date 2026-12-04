@@ -70,8 +70,12 @@ impl std::fmt::Display for ClientError {
                 write!(f, "none of the {asked} channels were found. ")?;
                 match (replies, undecodable) {
                     (0, _) => f.write_str(
-                        "The IOC never answered the search at all, which points at \
-                         the search message rather than at the catalogue.",
+                        "The IOC never answered the search at all. Calibration \
+                         searches over its TCP connection, as a client given \
+                         EPICS_PVA_NAME_SERVERS does: a QSRV1 IOC (softIocPVA) \
+                         answers searches only by UDP and cannot be calibrated \
+                         against. Against a PVXS IOC, this points at the search \
+                         message rather than at the catalogue.",
                     ),
                     (_, u) if *u > 0 => write!(
                         f,

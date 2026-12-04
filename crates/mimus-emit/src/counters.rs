@@ -60,12 +60,13 @@ pub struct Counters {
     pub put_bytes: u64,
     /// RPC requests answered, INIT apart.
     pub rpcs: u64,
-    /// Under `--backpressure ioc`: updates written over in a subscription's
-    /// full queue, as a PVXS IOC writes the newest over the last it holds.
-    /// Never sent, and the client is not told.
+    /// Under `--backpressure ioc` and `ioc-1.4`: updates written over in a
+    /// subscription's full queue, as a PVXS IOC writes the newest over the
+    /// last it holds. Never sent, and the client is not told.
     pub squashed: u64,
-    /// Under `--backpressure ioc`: updates still in a subscription's queue
-    /// when the subscription stopped or the connection closed. Never sent.
+    /// Under `--backpressure ioc` and `ioc-1.4`: updates still in a
+    /// subscription's queue when the subscription stopped or the connection
+    /// closed. Never sent.
     pub queued_at_close: u64,
     /// Updates still in a connection's send buffer when it closed: a part
     /// of `emitted` that never reached the socket.
@@ -75,8 +76,9 @@ pub struct Counters {
     /// suspended. Summed over connections.
     pub behind_us: u64,
     /// Under `--backpressure ioc`: times a connection's send buffer reached
-    /// the IOC's limit while the client was still sending, and the
-    /// connection stopped taking updates from its subscriptions.
+    /// the IOC's limit, and the connection stopped taking updates from its
+    /// subscriptions. Under `ioc-1.4`: times it did so on a message from
+    /// the client, and the connection stopped reading too.
     pub suspensions: u64,
 }
 
@@ -172,12 +174,25 @@ pub enum Backpressure {
     /// Maintain the nominal rate and count updates that cannot be sent
     /// as dropped. Models an IOC monitor queue overflowing under load.
     Drop,
-    /// Do what a PVXS IOC does. What a client does not read is kept, with
-    /// no limit, until the connection times out. A client still sending
-    /// while too much waits for it suspends the connection: each of its
-    /// subscriptions then holds a few updates and writes the newest over
-    /// the last, until the client catches up.
+    /// Do what a PVXS IOC does, from PVXS 1.5.0 on. Once twice the
+    /// socket's send buffer waits for a client, whether it reads or not,
+    /// each of its subscriptions holds a few updates and writes the newest
+    /// over the last, until less waits. A client that sends nothing for
+    /// the connection timeout is closed.
     Ioc,
+    /// Do what a PVXS IOC did before 1.5.0. What a client does not read is
+    /// kept, with no limit, until the connection times out. A client still
+    /// sending while too much waits for it suspends the connection: the IOC
+    /// stops reading it, and each of its subscriptions holds a few updates
+    /// and writes the newest over the last, until the client catches up.
+    Ioc14,
+}
+
+impl Backpressure {
+    /// Whether the policy does what a PVXS IOC does, of either version.
+    pub fn is_ioc(self) -> bool {
+        matches!(self, Self::Ioc | Self::Ioc14)
+    }
 }
 
 impl std::fmt::Display for Backpressure {
@@ -186,6 +201,7 @@ impl std::fmt::Display for Backpressure {
             Self::Block => "block",
             Self::Drop => "drop",
             Self::Ioc => "ioc",
+            Self::Ioc14 => "ioc-1.4",
         })
     }
 }
@@ -197,8 +213,9 @@ impl std::str::FromStr for Backpressure {
             "block" => Ok(Self::Block),
             "drop" => Ok(Self::Drop),
             "ioc" => Ok(Self::Ioc),
+            "ioc-1.4" => Ok(Self::Ioc14),
             other => Err(format!(
-                "unknown backpressure policy {other:?}: block, drop or ioc"
+                "unknown backpressure policy {other:?}: block, drop, ioc or ioc-1.4"
             )),
         }
     }
@@ -338,8 +355,12 @@ mod tests {
         assert_eq!("block".parse(), Ok(Backpressure::Block));
         assert_eq!("drop".parse(), Ok(Backpressure::Drop));
         assert_eq!("ioc".parse(), Ok(Backpressure::Ioc));
+        assert_eq!("ioc-1.4".parse(), Ok(Backpressure::Ioc14));
         assert!("wait".parse::<Backpressure>().is_err());
         assert_eq!(Backpressure::Drop.to_string(), "drop");
         assert_eq!(Backpressure::Ioc.to_string(), "ioc");
+        assert_eq!(Backpressure::Ioc14.to_string(), "ioc-1.4");
+        assert!(Backpressure::Ioc.is_ioc() && Backpressure::Ioc14.is_ioc());
+        assert!(!Backpressure::Block.is_ioc() && !Backpressure::Drop.is_ioc());
     }
 }

@@ -29,9 +29,9 @@
 
 ## Why
 
-Testing an EPICS 7 client (an archiver, a gateway, a forwarder, a control-room display) at facility scale means generating a facility-scale PVAccess stream. Today the only way to do that is to run the real thing: a fleet of `softIocPVX` processes.
+Testing an EPICS 7 client (an archiver, a gateway, a forwarder, a control-room display) at facility scale means generating a facility-scale PVAccess stream. Today that usually means running the real thing: a fleet of `softIocPVX` processes.
 
-That approach breaks down well below the scale that matters. A soft IOC carries records, scan threads and a server-side pvData structure for every PV, and processes every record on every scan. A facility-scale population needs many such processes, and on a single measurement host they compete with the system under test for the same cores: the number you measure is no longer the number you wanted.
+That approach breaks down well below the scale that matters. A soft IOC carries records, scan threads and a server-side value structure for every PV, and processes every record on every scan. A facility-scale population needs many such processes, and on a single measurement host they compete with the system under test for the same cores: the number you measure is no longer the number you wanted.
 
 But a client does not observe an IOC. It observes **bytes on a socket**. For a scalar monitor update in steady state, the PVAccess message is a fixed-shape frame in which only the value and the timestamp change from one update to the next.
 
@@ -192,9 +192,9 @@ mimus demo-profile  write a hand-made profile for trying the server out
 
 | Option | Default | What it does |
 |---|---|---|
-| `--backpressure` | `block` | `block` lets TCP throttle MIMUS; `drop` holds the nominal rate and counts what it discards; `ioc` does what a PVXS IOC does with a client that falls behind (see below) |
-| `--high-water` | `1048576`, `268435456` under `ioc` | Bytes allowed to queue per connection before `drop` discards: the stand-in for an IOC's monitor queue. Raise it for images: MIMUS warns when it holds fewer than two updates of the largest type served. Under `ioc`, the most a connection may hold before MIMUS closes it |
-| `--conn-timeout-s` | `40` | Under `ioc`: seconds a connection may go without a message from the client, or without the client taking anything waiting for it, before MIMUS closes it, as a PVXS server does. Under every policy, a connection not validated within it is closed |
+| `--backpressure` | `block` | `block` lets TCP throttle MIMUS; `drop` holds the nominal rate and counts what it discards; `ioc` does what a PVXS IOC does with a client that falls behind, and `ioc-1.4` what one did before PVXS 1.5.0 (see below) |
+| `--high-water` | `1048576`, `268435456` under `ioc` and `ioc-1.4` | Bytes allowed to queue per connection before `drop` discards: the stand-in for an IOC's monitor queue. Raise it for images: MIMUS warns when it holds fewer than two updates of the largest type served. Under `ioc` and `ioc-1.4`, the most a connection may hold before MIMUS closes it, which only `ioc-1.4` reaches |
+| `--conn-timeout-s` | `40` | Under `ioc` and `ioc-1.4`: seconds a connection may go without a message from the client, or without the client taking anything waiting for it, before MIMUS closes it, as a PVXS server does. Under every policy, a connection not validated within it is closed |
 | `--put` | `apply` | What a write does. `apply` keeps the value written, and the channel's later updates, reads and RPC replies carry it; `accept` answers and changes nothing; `refuse` answers with an error (see [Writes and calls](#writes-and-calls)) |
 | `--rpc` | `value` | What an RPC gets. `value` answers with the channel's type and whole value, whatever the request; `refuse` answers with an error |
 | `--pipeline` | `permissive` | `strict` withholds updates from a pipelined monitor with no credit left, as PVXS does: the credit starts at the client's queue size and grows with each acknowledgement. `permissive` only counts acknowledgements |
@@ -252,18 +252,22 @@ When the client under test cannot keep up, TCP would normally throttle the sende
 
 - **`--backpressure block`**: MIMUS lets TCP throttle it. What it managed to send over the window *is* the client's real absorption capacity. This is the saturation measurement.
 - **`--backpressure drop`**: MIMUS holds its nominal rate and discards what does not fit within `--high-water`, counting every discard, as intermediate values are lost when an IOC's monitor queue overflows. This is the loss-under-offered-load measurement.
-- **`--backpressure ioc`**: MIMUS does what a PVXS IOC does with a client that falls behind, described below. This is the measurement of what a consumer loses when it stalls in a facility, and of how long it takes to recover.
+- **`--backpressure ioc`**: MIMUS does what a PVXS IOC does with a client that falls behind, described below; `ioc-1.4` does what one did before PVXS 1.5.0. This is the measurement of what a consumer loses when it stalls in a facility, and of how long it takes to recover.
 
 These answer different questions. Any published figure must state which mode produced it.
 
 ### A client that falls behind
 
-A consumer does not only run slower than its load; it also stops: a garbage-collection pause, a saturated disk, a stopped process. What it loses then depends on what the IOC does, and a PVXS IOC does one of two things, as its server code in PVXS 1.4.1 shows:
+A consumer does not only run slower than its load; it also stops: a garbage-collection pause, a saturated disk, a stopped process. What it loses then depends on what the IOC does, and PVXS 1.5.0 changed that.
 
-- **The client sends nothing**, stopped or in a long pause. The IOC keeps what the client does not read in its send buffer, without limit, until the connection has been silent for its timeout, 40 s by default (PVXS scales `EPICS_PVA_CONN_TMO`, 30 by default, by 4/3). A client back within the timeout finds every update, in one burst; past it, the IOC closes the connection, and what it held is lost.
-- **The client still sends**, an echo every 15 s or a pipeline acknowledgement, but reads less than it is sent. A message from it while the IOC's send buffer holds more than twice the socket's send buffer suspends the connection: the IOC stops reading from it, and each subscription keeps four updates, or the `queueSize` the client asked for, writing the newest over the last. The client is not told: PVXS sends no overrun mask. Once the client has taken half of what waited, the subscriptions send what they hold.
+**From PVXS 1.5.0, `--backpressure ioc`.** As the server code of PVXS 1.5.1 to 1.5.3 shows, once the IOC's send buffer for a client holds twice the socket's send buffer, whatever the client sends, each subscription keeps four updates, or the `queueSize` the client asked for, writing the newest over the last, until less than that waits. The client is not told: PVXS sends no overrun mask. A consumer that pauses loses intermediate updates as soon as the buffers between it and the IOC are full, and finds on its return what they held and the last few updates of each channel. A connection that sends nothing for the IOC's timeout, 40 s by default (PVXS scales `EPICS_PVA_CONN_TMO`, 30 by default, by 4/3), is closed.
 
-`--backpressure ioc` does both, and a pipelined monitor out of credit under `--pipeline strict` queues in the same way. Where an IOC would run out of memory, MIMUS stops at `--high-water`, 256 MiB by default under this policy, and closes the connection. A `--conn-timeout-s` of 15 s or less also closes clients that are well, unless their own `EPICS_PVA_CONN_TMO` is lowered with it: a PVXS client sends an echo every half of it, 15 s at most.
+**Before PVXS 1.5.0, `--backpressure ioc-1.4`.** The IOC did one of two things, as its server code in PVXS 1.4.1 shows:
+
+- **The client sends nothing**, stopped or in a long pause. The IOC keeps what the client does not read in its send buffer, without limit, until the connection has been silent for its timeout. A client back within the timeout finds every update, in one burst; past it, the IOC closes the connection, and what it held is lost.
+- **The client still sends**, an echo every 15 s or a pipeline acknowledgement, but reads less than it is sent. A message from it while the IOC's send buffer holds twice the socket's send buffer or more suspends the connection: the IOC stops reading from it, and each subscription keeps four updates, or the `queueSize` the client asked for, writing the newest over the last. Once what waits has drained to half that mark, one socket buffer, the IOC reads again and the subscriptions send what they hold.
+
+Under both, a pipelined monitor out of credit under `--pipeline strict` queues in the same way. Where an IOC before 1.5.0 would run out of memory, MIMUS stops at `--high-water`, 256 MiB by default under these policies, and closes the connection. A `--conn-timeout-s` of 15 s or less also closes clients that are well, unless their own `EPICS_PVA_CONN_TMO` is lowered with it: a PVXS client sends an echo every half of it, 15 s at most.
 
 MIMUS cannot stop the consumer itself; a phase of a scenario can, with a command as it starts and another as it ends (see [Scenarios](#scenarios)). [`scenarios/slow-client.toml`](scenarios/slow-client.toml) stops it for 15 s, then for 50 s, either side of the timeout:
 
@@ -272,19 +276,23 @@ CONSUMER_PID=4242 mimus serve -p profile.json --pvs 100000 \
     --backpressure ioc --scenario scenarios/slow-client.toml
 ```
 
-The report counts what a pause cost: the updates written over, the time the connections spent behind and the most one of them held, the connections closed for the timeout, and, after each phase with a command at its end, how long the connections took to catch up. From 500 channels at 200 Hz, with `pvxmonitor` stopped for 5 s by a phase's commands:
+The report counts what a pause cost: the updates written over, the time the connections spent behind and the most one of them held, the connections closed for the timeout, and, after each phase with a command at its end, how long the connections took to catch up. From 500 channels at 200 Hz on one host, with `pvxmonitor` stopped for 5 s by a phase's commands, under `--backpressure ioc`:
 
 ```
-behind                        5.4 s, holding 15 MiB at most
+written over               205483
+suspensions                     1
+behind                        4.5 s, holding 7.5 MiB at most
 ...
   phase                          start    length     offered     emitted   dropped      held  late closed   subscr.
-  before                         0.0 s     4.0 s      400179      400200         0         0     0      0       500
-  paused 5 s                     4.0 s     5.0 s      499989      500000         0         0     0      0       500
-  after the pause                9.0 s     5.0 s      499997      499200         0         0     1      0       500
-  after paused 5 s: 1 connection behind, caught up 1.68 s later
+  before                         0.0 s     4.0 s      400048      399700         0         0     1      0       500
+  paused 5 s                     4.0 s     5.0 s      500013      294317         0         0     0      0       500
+  after the pause                9.0 s     5.0 s      500088      483100         0         0     2      0       500
+  after paused 5 s: 1 connection behind, caught up 0.52 s later
 ```
 
-Nothing was dropped or written over: `pvxmonitor` sent nothing while stopped, so the connection was never suspended, and MIMUS held the 15 MiB that piled up meanwhile.
+Once 7.5 MiB waited, twice the send buffer of a loopback socket, the subscriptions kept their last updates and wrote the others over: 205 483 of them, of which `pvxmonitor` learned nothing. On a network interface the socket's buffer, and so the mark, is far smaller. The same pause under `--backpressure ioc-1.4` wrote nothing over: `pvxmonitor` sent nothing while stopped, so the connection was never suspended, and MIMUS held the 15.7 MiB that piled up, then caught up 0.91 s after the pause.
+
+Both policies were checked against `softIocPVX` itself, on one host: 1 000 counters at 10 Hz, read by a raw client stopped for 10 s, with `net.ipv4.tcp_wmem` capped at 256 KiB so that the mark is reached within the pause. PVXS 1.4.1 lost nothing, as `ioc-1.4` did. PVXS 1.5.3 wrote 76 021 updates over, and `ioc` 73 056. PVXS 1.5.1 wrote some 122 000 over: once the client resumed, it sent nothing for about 5 s more, a stall that 1.5.3 no longer shows and MIMUS does not reproduce.
 
 ### Irregular updates
 
@@ -418,6 +426,8 @@ scenario readme (readme.toml)
 
 `offered` is what the phase asked for if every channel was subscribed throughout: the rates times the phase's gain, nothing from a frozen or a down IOC, plus the updates of its bursts. The restart's shortfall is the time `pvxmonitor` took to subscribe again to the 500 channels of IOC 0, and the line under the table measures it: the first connection came back 0.95 s after the IOC did, and the last subscription 2.96 s after. The JSON report holds the same, under `scenario`.
 
+That time is mostly the consumer's own search schedule, and MIMUS sends no beacons. A PVXS client searches for a lost channel within a second, then waits one second longer after each search left unanswered, up to thirty; the first beacon of a server it had not heard, or of a restarted one under its new GUID, makes it search again for every channel it lacks within six seconds, at most once every 30 s. Against MIMUS, only the schedule finds a restarted IOC. On one host, with an IOC down for 10 s and `pvxmonitor` searching by UDP, the first update after the IOC came back took between 1 and 17 s over eight runs, against `softIocPVX` and against MIMUS alike, and 1.3 s in the one run where `softIocPVX`'s beacon reached `pvxmonitor`. Quote a recovery time with `down` and the consumer's search settings: it describes the consumer, and how long the IOC was gone.
+
 ## Accounting
 
 MIMUS knows exactly what it put on the wire. On exit it prints a summary and, with `--report`, writes it as JSON. Abridged, from a 12-second run of 1 000 channels at 10 Hz on two virtual IOCs, with `pvxmonitor` subscribed to all of them:
@@ -459,10 +469,10 @@ MIMUS knows exactly what it put on the wire. On exit it prints a summary and, wi
 | `held`, `burst` | Under a scenario: updates that fell due while their IOC was frozen and were never sent, and updates sent by bursts and resumes, a part of `emitted` |
 | `quiet` | Under `--activity`: updates due while the channel was quiet, and so not sent |
 | `alarms` | Under `--alarms`: updates that carried an alarm transition, a part of `emitted` |
-| `squashed`, `suspensions` | Under `--backpressure ioc`: updates written over in a subscription's full queue, never sent, and the times a connection was suspended |
+| `squashed`, `suspensions` | Under `--backpressure ioc` and `ioc-1.4`: updates written over in a subscription's full queue, never sent, and the times a connection began holding its subscriptions' updates |
 | `queued_at_close`, `unsent` | Updates still queued for a subscription, and still in MIMUS's send buffer, when the subscription stopped or the connection closed: never sent. `unsent` is a part of `emitted` |
 | `behind_s`, `backlog_peak_bytes` | Seconds connections spent holding what their client would not take yet, summed over connections, and the most one connection held |
-| `sessions_timed_out`, `sessions_overflowed` | Under `--backpressure ioc`: connections closed for the timeout, and past `--high-water` |
+| `sessions_timed_out`, `sessions_overflowed` | Under `--backpressure ioc` and `ioc-1.4`: connections closed for the timeout, and past `--high-water` |
 | `puts`, `put_bytes`, `channels_written` | Writes answered (not their INIT, nor the reads a client makes of the value it is about to write over), their bytes as received, headers included, and the channels that hold a value written under `--put apply`. Requests, not updates: neither `emitted` nor `bytes` includes them |
 | `rpcs` | Calls answered, INIT apart |
 | `scenario` | The scenario played, phase by phase, with its restarts' recovery times, its commands' outcomes and how the connections caught up after them; `null` without one |
@@ -483,7 +493,7 @@ Any residual is either a bug in the client or a missing counter in it, and both 
 The work MIMUS does per update is small and constant:
 
 - **No encoding.** Each template is compiled once. Serving an update copies its fixed bytes and writes the slots in place. A steady-state `double` update is a 41-byte frame, of which 20 bytes are rewritten: the value (8), `secondsPastEpoch` (8) and `nanoseconds` (4).
-- **No records.** There is no record processing, no scan thread and no pvData structure. Each channel is a small fixed-size record (its template, IOC, rate group, seed and update counter) plus its name and an entry in the name index that answers searches. The message itself exists once per template, not once per channel.
+- **No records.** There is no record processing, no scan thread and no value structure to update. Each channel is a small fixed-size record (its template, IOC, rate group, seed and update counter) plus its name and an entry in the name index that answers searches. The message itself exists once per template, not once per channel.
 - **Few system calls.** A timing wheel finds the channels due on each tick, and each connection's updates for the tick go out in one write. `--coalesce-us` batches further, at the cost of latency.
 - **A light startup.** Starting builds the channel table and opens the listeners; there is no record to initialize, process or scan.
 
@@ -515,7 +525,7 @@ Measured figures are published with the accompanying paper. Each comes from a `b
 The obvious objection to any synthetic load generator is: *how do you know it is not gentler than the real thing?* MIMUS answers mechanically rather than rhetorically.
 
 - **The ground truth is the reference implementation, not the specification.** Templates are extracted from bytes actually emitted by `softIocPVX`, so implementation details the specification does not mandate - field ordering, structure composition, changed-set conventions - are reproduced rather than guessed.
-- **No knowledge of EPICS records is compiled in.** MIMUS knows the PVAccess protocol and the PVData encoding, but no record semantics, and no normative-type definition outside the hand-written demo profile, which is marked synthetic. If PVXS changes what it puts on the wire, the observation changes and the templates follow.
+- **No knowledge of EPICS records is compiled in.** MIMUS knows the PVAccess protocol and the PVData encoding, and of the normative types only the names of the fields it acts on: `timeStamp` and `dataTimeStamp`, which it fills with the current time, `value`, which a write replaces, and `alarm.severity`, which tells a channel in alarm. It knows no record semantics, and no normative-type definition outside the hand-written demo profile, which is marked synthetic. If PVXS changes what it puts on the wire, the observation changes and the templates follow.
 - **Every calibration re-verifies.** The verification step is not an optional test; it is the gate every template passes to enter a profile.
 - **Coverage is a number, not an adjective.** Calibration reports how many templates it built and which channels map to which: `82 PVs observed -> 26 distinct templates` is a statement a reviewer can check.
 - **MIMUS refuses to synthesize what it has not learned.** A calibrated profile holds only templates built from what was observed: no built-in template is mixed in and there is no "close enough" fallback. A type absent from the catalogue is a type MIMUS cannot serve.
@@ -538,11 +548,11 @@ A profile is more than a bag of bytes. It also records what the reference server
 
 ## Scope and limitations
 
-- **The monitor path, plus `GET`, `GET_FIELD`, `PUT` and `RPC`.** The monitor path dominates a long-running client's workload; the other commands make `pvxget`, `pvxinfo`, `pvxput` and `pvxcall` work against MIMUS, which turns the standard PVXS tools into an independent conformance check. A write changes the value the channel carries, and nothing else: no record processes, no alarm is raised by it, no update is posted for it. An RPC returns the channel's value, not the result of a service. A `GET` or a subscription always carries the whole structure: the field selection of a pvRequest (`pvxget -r value`) is not applied, where a PVXS IOC sends only the fields asked for. MIMUS sends no beacons.
-- **PVXS (QSRV2) only.** QSRV1 puts different bytes on the wire for the same record; a profile calibrated against one is wrong against the other.
+- **The monitor path, plus `GET`, `GET_FIELD`, `PUT` and `RPC`.** The monitor path dominates a long-running client's workload; the other commands make `pvxget`, `pvxinfo`, `pvxput` and `pvxcall` work against MIMUS, which turns the standard PVXS tools into an independent conformance check. A write changes the value the channel carries, and nothing else: no record processes, no alarm is raised by it, no update is posted for it. An RPC returns the channel's value, not the result of a service. A `GET` or a subscription always carries the whole structure: the field selection of a pvRequest (`pvxget -r value`) is not applied, where a PVXS IOC sends only the fields asked for. MIMUS sends no beacons, which a client may use to find a restarted IOC sooner (see [Scenarios](#scenarios)).
+- **PVXS (QSRV2) only.** QSRV1 describes the same record with another type: with EPICS base 7.0.8.1, its `longin` carries its limits as `double` where QSRV2 carries `int32_t`, its `stringin` gains display limits and a `control` structure, and structure ids differ. A profile calibrated against one is wrong against the other. Calibration cannot reach a QSRV1 IOC anyway: it searches over TCP, as a client given `EPICS_PVA_NAME_SERVERS` does, and `softIocPVA` answers searches only by UDP.
 - **Little-endian only.** MIMUS writes little-endian, and calibration refuses a reference IOC on a big-endian host, whose templates it would serve as garbage.
 - **One ordinary update shape per type.** Every channel of a type replays the same recorded values in a loop, in the type's most frequent shape, a type of images the few frames its sample budget kept; the alarm variant replaces it only under `--alarms`, and the other variants are recorded but not sent. Static channels of a type that also has a moving channel update at the serving rate (`--rate-hz` must be positive); a type whose every channel was static gets a static template, whose channels send their opening message and nothing after it, as on the IOC. Without `--alarms`, a channel keeps the alarm state of its opening message. Values are replayed, not generated: every channel of a type cycles through the few dozen values calibration recorded, so what a consumer's compression achieves against MIMUS says nothing of what it achieves on a facility's signals.
-- **Structure is replicated; IOC dynamics are not.** Scan jitter under host load is a property *of an IOC*, and MIMUS deliberately does not reproduce it: a measurement rig wants a deterministic, reproducible offered load. Where IOC behavior does affect the client, what it does with a client that falls behind, it is exposed as `--backpressure`, and `ioc` follows PVXS 1.4.1's server.
+- **Structure is replicated; IOC dynamics are not.** Scan jitter under host load is a property *of an IOC*, and MIMUS deliberately does not reproduce it: a measurement rig wants a deterministic, reproducible offered load. Where IOC behavior does affect the client, what it does with a client that falls behind, it is exposed as `--backpressure`: `ioc` follows the server of PVXS 1.5, and `ioc-1.4` that of PVXS 1.4.1.
 - **A profile is bound to a version.** Its manifest records the PVXS and EPICS base versions, a checksum of each catalogue database, the host, the date and the MIMUS version. Comparing profiles across PVXS releases is, incidentally, a wire-behavior change detector.
 - **Calibrate at small scale, generate at large scale.** The shipped catalogue has fewer than a hundred channels, enough to cover every type. Replication to millions happens afterwards, without the reference IOC.
 

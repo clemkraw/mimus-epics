@@ -64,8 +64,9 @@ cat > "$WORK/fake.py" <<'PY'
 """A PVAccess server just real enough for the drain client to talk to.
 
 It answers the handshake, grants every channel, replies to every monitor
-INIT, then pumps 41-byte frames in one of three shapes. It is not a server;
-it is a known quantity to measure the consumer against.
+INIT, then pumps updates in the mode it is given: steady, in bursts, behind a
+backlog, silent, or in the sizes of a real profile. It is not a server; it
+is a known quantity to measure the consumer against.
 """
 import socket, struct, sys, threading, time
 
