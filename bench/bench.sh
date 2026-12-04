@@ -28,8 +28,8 @@
 # README-data.md, and machine.csv, soak-trend.csv, mixed-db.csv, clients.csv,
 # stdclient.csv, timing.csv, interop.csv.
 #
-# Run from the repository root, where it finds target/release/mimus and
-# writes the run directory. The consumer, the reference client, the validator
+# Run from the repository root, where it finds target/release/mimus, or the
+# mimus given as MIMUS_BIN, and writes the run directory. The consumer, the reference client, the validator
 # and the report are the python files beside this script.
 #
 # About seven and a half hours at the defaults, eleven at --reps 5, which is
@@ -56,7 +56,7 @@ export LC_NUMERIC=C
 
 PROFILE="${PROFILE:-profile.json}"
 P="${PVXS_BIN:-/opt/epics/pvxs/bin/linux-x86_64}"
-M=./target/release/mimus
+M="${MIMUS_BIN:-./target/release/mimus}"
 REPS="${REPS:-3}"
 WINDOW="${WINDOW:-15}"
 SOAK_MIN="${SOAK_MIN:-30}"
@@ -158,7 +158,7 @@ trap cleanup EXIT INT TERM
 
 sect "0. the machine, and what could make every figure below wrong"
 
-[[ -x "$M" ]] || die "$M missing - cargo build --release"
+[[ -x "$M" ]] || die "$M missing - cargo build --release, or set MIMUS_BIN"
 [[ -f "$PROFILE" ]] || die "$PROFILE missing - calibrate against a real ioc first"
 HAVE_IOC=0; [[ -x "$P/softIocPVX" ]] && HAVE_IOC=1
 # The reference client, from the same PVXS build as the reference server.
