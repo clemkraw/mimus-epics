@@ -89,6 +89,7 @@ enum Command {
     /// Not a substitute for calibration. The profile is marked synthetic, and
     /// every command that uses it makes that explicit.
     DemoProfile {
+        /// Profile to write.
         #[arg(short, long, default_value = "demo.profile.json")]
         out: PathBuf,
     },
@@ -198,7 +199,7 @@ struct ServeArgs {
     /// restarting them.
     ///
     /// A PVXS client that finds MIMUS through `EPICS_PVA_NAME_SERVERS` waits
-    /// several seconds before reconnecting (up to seven in testing), so a
+    /// several seconds before reconnecting (up to seven with PVXS 1.4.1), so a
     /// shorter interval keeps it disconnected; one that finds MIMUS through
     /// UDP search comes back at once.
     #[arg(long = "drop-connections")]
@@ -372,11 +373,10 @@ struct CalibrateArgs {
 
     /// Number of distinct message bodies a changing channel must exhibit.
     ///
-    /// Seven was insufficient in the capture this was designed around:
-    /// the high byte of a double remained unchanged across seven updates
-    /// because the value stayed within the same decade. Unchanging fields
-    /// are frozen into the template, which is correct for the capture
-    /// window but may not hold outside it.
+    /// A byte that never changes while a channel is observed is frozen into
+    /// the template. Too few bodies freeze bytes that do move: the high byte
+    /// of a double holds still for as long as the value stays within one
+    /// decade, and seven updates were not enough to see it move.
     #[arg(long = "min-distinct", default_value_t = 30)]
     min_distinct: usize,
 
@@ -1169,7 +1169,10 @@ fn run_inspect(path: &std::path::Path, diff: Option<&std::path::Path>) -> i32 {
             };
             out!(
                 "  + {:<20} {:>6} {:>6}  variant{changes}",
-                v.name.strip_prefix(name).unwrap_or(&v.name),
+                v.name
+                    .strip_prefix(name)
+                    .map(|rest| rest.trim_start_matches('+'))
+                    .unwrap_or(&v.name),
                 "",
                 v.observations
             );

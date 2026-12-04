@@ -260,7 +260,7 @@ These answer different questions. Any published figure must state which mode pro
 
 A consumer does not only run slower than its load; it also stops: a garbage-collection pause, a saturated disk, a stopped process. What it loses then depends on what the IOC does, and a PVXS IOC does one of two things, as its server code in PVXS 1.4.1 shows:
 
-- **The client sends nothing**, stopped or in a long pause. The IOC keeps what the client does not read in its send buffer, without limit, until the connection has been silent for its timeout, 40 s by default (`EPICS_PVA_CONN_TMO`). A client back within the timeout finds every update, in one burst; past it, the IOC closes the connection, and what it held is lost.
+- **The client sends nothing**, stopped or in a long pause. The IOC keeps what the client does not read in its send buffer, without limit, until the connection has been silent for its timeout, 40 s by default (PVXS scales `EPICS_PVA_CONN_TMO`, 30 by default, by 4/3). A client back within the timeout finds every update, in one burst; past it, the IOC closes the connection, and what it held is lost.
 - **The client still sends**, an echo every 15 s or a pipeline acknowledgement, but reads less than it is sent. A message from it while the IOC's send buffer holds more than twice the socket's send buffer suspends the connection: the IOC stops reading from it, and each subscription keeps four updates, or the `queueSize` the client asked for, writing the newest over the last. The client is not told: PVXS sends no overrun mask. Once the client has taken half of what waited, the subscriptions send what they hold.
 
 `--backpressure ioc` does both, and a pipelined monitor out of credit under `--pipeline strict` queues in the same way. Where an IOC would run out of memory, MIMUS stops at `--high-water`, 256 MiB by default under this policy, and closes the connection. A `--conn-timeout-s` of 15 s or less also closes clients that are well, unless their own `EPICS_PVA_CONN_TMO` is lowered with it: a PVXS client sends an echo every half of it, 15 s at most.
@@ -489,22 +489,22 @@ The work MIMUS does per update is small and constant:
 
 ### Measuring it
 
-Three scripts at the root of the repository measure MIMUS against `softIocPVX` on the same machine. They need Linux, `python3`, a PVXS build (`PVXS_BIN`, default `/opt/epics/pvxs/bin/linux-x86_64`), a release build of MIMUS and a calibrated profile.
+The [`bench`](bench) directory measures MIMUS against `softIocPVX` on the same machine. The `softIocPVX` side runs `calc` records whose value changes, and so posts, on every scan, 25 000 to a process as the reference facility runs them. It needs Linux, `python3`, a PVXS build (`PVXS_BIN`, default `/opt/epics/pvxs/bin/linux-x86_64`), a release build of MIMUS and a calibrated profile.
 
-| Script | What it does |
+| File | What it does |
 |---|---|
 | `bench.sh` | Every measurement behind the published figures, in one run: memory; capacity of MIMUS and of `softIocPVX`; every template; the whole profile on both sides; head to head; subscription; a soak; where `softIocPVX` stops serving (population against rate); records per IOC process; one channel up to ten million updates a second; the reference client (`pvxmonitor`) on both; timing accuracy; interoperability of every template with `pvxinfo`, `pvxget` and `pvxmonitor`; and a drift control run last |
-| `bench-selftest.sh` | Checks the benchmark's own consumer against a fake server whose true frame count is known, in ten shapes from a steady stream to a silent server. `bench.sh` runs it first and refuses to start if it fails |
-| `repro-pvxs-stall.sh` | A standalone reproduction, with nothing from MIMUS in it, of a `softIocPVX` monitor stall observed during the benchmark |
+| `consumer.py`, `stdclient.py`, `validate.py`, `report.py` | What `bench.sh` runs: the consumer that counts a window without decoding it, the same count taken through `pvxmonitor`, the check each point passes before it is kept, and the report, which `--report` rebuilds from a run's directory alone |
+| `bench-selftest.sh` | Checks the benchmark's own consumer against a fake server whose true frame count is known, in eleven shapes from a steady stream to a silent server, then the validator, the cpu tracer and the report against inputs whose answer is known. `bench.sh` runs it first and refuses to start if it fails |
 
 ```bash
 cargo build --release
 sudo cpupower frequency-set -g performance    # optional; the governor is recorded either way
-./bench.sh --profile profile.json --reps 5     # about eleven hours; --quick for a short check
-./bench.sh --report bench-YYYYMMDD-HHMMSS      # print the report of a finished run again
+bench/bench.sh --profile profile.json --reps 5     # about eleven hours; --quick for a short check
+bench/bench.sh --report bench-YYYYMMDD-HHMMSS      # print the report of a finished run again
 ```
 
-Every measurement is validated, retried on failure, and excluded by name if it never validates. A run writes `bench-YYYYMMDD-HHMMSS/` with `run.json` (every parameter, the profile and its hash, the hash of the script), the raw per-point data, the machine's clock and load through the run, and the soak trend, so any figure can be checked without rerunning it.
+Every measurement is validated, retried on failure, and excluded by name if it never validates. Started from the repository root, a run writes `bench-YYYYMMDD-HHMMSS/` with `run.json` (every parameter, the profile and its hash, the hashes of the scripts), the raw per-point data, the machine's clock and load through the run, and the soak trend, so any figure can be checked without rerunning it. A figure meant for publication comes from a committed tree, which `run.json` records with the commit, against a `softIocPVX` of the PVXS build the profile was calibrated against; the run warns when either is not so.
 
 ### Results
 
@@ -541,7 +541,7 @@ A profile is more than a bag of bytes. It also records what the reference server
 - **The monitor path, plus `GET`, `GET_FIELD`, `PUT` and `RPC`.** The monitor path dominates a long-running client's workload; the other commands make `pvxget`, `pvxinfo`, `pvxput` and `pvxcall` work against MIMUS, which turns the standard PVXS tools into an independent conformance check. A write changes the value the channel carries, and nothing else: no record processes, no alarm is raised by it, no update is posted for it. An RPC returns the channel's value, not the result of a service. A `GET` or a subscription always carries the whole structure: the field selection of a pvRequest (`pvxget -r value`) is not applied, where a PVXS IOC sends only the fields asked for. MIMUS sends no beacons.
 - **PVXS (QSRV2) only.** QSRV1 puts different bytes on the wire for the same record; a profile calibrated against one is wrong against the other.
 - **Little-endian only.** MIMUS writes little-endian, and calibration refuses a reference IOC on a big-endian host, whose templates it would serve as garbage.
-- **One ordinary update shape per type.** Every channel of a type replays the same recorded values in a loop, in the type's most frequent shape, a type of images the few frames its sample budget kept; the alarm variant replaces it only under `--alarms`, and the other variants are recorded but not sent. Static channels of a type that also has a moving channel update at the serving rate (`--rate-hz` must be positive); a type whose every channel was static gets a static template, whose channels send their opening message and nothing after it, as on the IOC. Without `--alarms`, a channel keeps the alarm state of its opening message.
+- **One ordinary update shape per type.** Every channel of a type replays the same recorded values in a loop, in the type's most frequent shape, a type of images the few frames its sample budget kept; the alarm variant replaces it only under `--alarms`, and the other variants are recorded but not sent. Static channels of a type that also has a moving channel update at the serving rate (`--rate-hz` must be positive); a type whose every channel was static gets a static template, whose channels send their opening message and nothing after it, as on the IOC. Without `--alarms`, a channel keeps the alarm state of its opening message. Values are replayed, not generated: every channel of a type cycles through the few dozen values calibration recorded, so what a consumer's compression achieves against MIMUS says nothing of what it achieves on a facility's signals.
 - **Structure is replicated; IOC dynamics are not.** Scan jitter under host load is a property *of an IOC*, and MIMUS deliberately does not reproduce it: a measurement rig wants a deterministic, reproducible offered load. Where IOC behavior does affect the client, what it does with a client that falls behind, it is exposed as `--backpressure`, and `ioc` follows PVXS 1.4.1's server.
 - **A profile is bound to a version.** Its manifest records the PVXS and EPICS base versions, a checksum of each catalogue database, the host, the date and the MIMUS version. Comparing profiles across PVXS releases is, incidentally, a wire-behavior change detector.
 - **Calibrate at small scale, generate at large scale.** The shipped catalogue has fewer than a hundred channels, enough to cover every type. Replication to millions happens afterwards, without the reference IOC.
@@ -558,7 +558,7 @@ A profile is more than a bag of bytes. It also records what the reference server
 | [`src`](src) | The `mimus` command line |
 | [`catalogue`](catalogue) | The reference database and channel list calibration runs against, and in [`catalogue/ndarray`](catalogue/ndarray) a reference server for images and large waveforms |
 | [`scenarios`](scenarios) | Example scenarios for `--scenario` |
-| `bench.sh`, `bench-selftest.sh`, `repro-pvxs-stall.sh` | The benchmark and its companions |
+| [`bench`](bench) | The benchmark against `softIocPVX`, and its self-test |
 
 ## Building and testing
 

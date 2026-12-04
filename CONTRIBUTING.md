@@ -172,6 +172,15 @@ cargo test --workspace -- --nocapture
 
 Changes to calibration or serving should also be checked against a reference IOC, as the [README](README.md#quick-start) describes. Changes to the catalogue have their own check procedure in the [catalogue README](catalogue/README.md#checking-the-catalogue-on-a-new-build).
 
+Changes to [`bench`](bench) are checked by `bench/bench-selftest.sh`, which needs only `python3` and takes about four minutes; `bench/bench.sh` runs it before every measurement and does not start if it fails.
+
+The fuzz tests run a few thousand cases within `cargo test`. Before a release, run them longer:
+
+```bash
+MIMUS_FUZZ_ITERATIONS=200000 cargo test --release -p mimus-wire --test fuzz
+MIMUS_FUZZ_SESSIONS=3000 cargo test --release -p mimus-serve --test wire a_session_survives
+```
+
 ### Writing Tests
 
 - Place unit tests in a `#[cfg(test)] mod tests` block at the bottom of the file
