@@ -542,7 +542,7 @@ bench/bench.sh --profile profile.json --reps 5     # about eleven hours; --quick
 bench/bench.sh --report bench-YYYYMMDD-HHMMSS      # print the report of a finished run again
 ```
 
-Every measurement is validated, retried on failure, and excluded by name if it never validates. Started from the repository root, a run writes `bench-YYYYMMDD-HHMMSS/` with `run.json` (every parameter, the profile and its hash, the hashes of the scripts), the raw per-point data, the machine's clock and load through the run, and the soak trend, so any figure can be checked without rerunning it. A figure meant for publication comes from a committed tree, which `run.json` records with the commit, against a `softIocPVX` of the PVXS build the profile was calibrated against; the run warns when either is not so.
+Every measurement is validated, retried on failure, and excluded by name if it never validates. Started from the repository root, a run writes `bench-YYYYMMDD-HHMMSS/` with `run.json` (every parameter, the profile and its hash, the hashes of the scripts), the raw per-point data, the machine's clock and load through the run, and the soak trend, so any figure can be checked without rerunning it. A figure meant for publication comes from a committed tree, which `run.json` records with the commit, against a `softIocPVX` of the PVXS build the profile was calibrated against; the run warns when either is not so. A released `mimus`, given as `MIMUS_BIN`, is recorded by its version and its hash.
 
 ### Results
 

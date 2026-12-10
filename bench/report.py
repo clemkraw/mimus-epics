@@ -283,6 +283,16 @@ if fr:
                 sh = a["upd"]/a["offered"] if a["offered"] else 0
                 row += "%8.0f%%" % (sh * 100)
         print(row)
+    over = sorted(((a["upd"] / a["offered"], r, a["window"]) for (_, r), a in fr.items()
+                   if a["offered"] and a["upd"] / a["offered"] > 1.005), reverse=True)
+    if over:
+        _, r, w = over[0]
+        print("    Above 100% is the resolution of the count, not more than was")
+        print("    offered: softIocPVX posts a whole scan at once, and a %.0f s window"
+              % w)
+        print("    holds one scan more or less, %.0f%% at %g Hz. The update count is"
+              % (100 / (r * w), r))
+        print("    also bytes over a mean frame size.")
     # Two candidate limits: a throughput, the same number of updates a second
     # whatever the rate, or a rate per record. The grid of populations is
     # coarse, so each rate only brackets its limit: served at the largest
