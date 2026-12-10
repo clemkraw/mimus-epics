@@ -207,6 +207,12 @@ if [[ "$M_GIT" != none ]] && [[ -n "$(git -C "$M_DIR" status --porcelain --untra
     M_GIT="$M_GIT+modified"
 fi
 M_SHA=$(sha256sum "$M" 2>/dev/null | cut -c1-16 || echo none)
+# The tree these scripts come from. A released mimus has no tree of its own,
+# and is known by its version and its hash.
+T_GIT=$(git -C "$HERE" rev-parse --short=12 HEAD 2>/dev/null || echo none)
+if [[ "$T_GIT" != none ]] && [[ -n "$(git -C "$HERE" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+    T_GIT="$T_GIT+modified"
+fi
 say "  versions   ${PVXS_VER//;/, }"
 # The profile's manifest against the PVXS beside it: MIMUS replays what the
 # PVXS it was calibrated against sent, and the comparison is like for like only
@@ -233,6 +239,11 @@ if [[ "$PROFILE_MATCH" != same ]]; then
     warn "the same bytes. Calibrate against this one before a published run."
 fi
 say "  builds     mimus $M_SHA (source $M_GIT), softIocPVX $IOC_SHA"
+say "  tree       $T_GIT"
+if [[ "$T_GIT" == none || "$T_GIT" == *+modified || "$M_GIT" == *+modified ]]; then
+    warn "the bench or mimus does not come from a committed tree: run.json cannot"
+    warn "trace its figures to a commit. Commit before a published run."
+fi
 LO=$(cat /sys/class/net/lo/mtu 2>/dev/null || echo '?')
 say "  lo mtu     $LO"
 # Turbo and SMT change what a core does in a second, so they are recorded.
@@ -521,6 +532,7 @@ meta = {
     "mimus":        "$($M --version 2>/dev/null || echo unknown)",
     "mimus_sha256": "$M_SHA",
     "mimus_source": "$M_GIT",
+    "bench_tree":   "$T_GIT",
     "pvxs_dir":     "$P",
     "pvxs_epics_versions": "$PVXS_VER",
     "softiocpvx_sha256": "$IOC_SHA",
