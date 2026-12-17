@@ -8,7 +8,7 @@ side files in RUN_DIR. bench.sh runs it at the end of a run and again for
 --report, so a run never has to be repeated to correct how it is read.
 """
 
-import csv, glob, json, os, re, statistics as st, sys
+import csv, glob, json, os, re, statistics as st, sys, textwrap
 from collections import defaultdict
 
 rows = list(csv.DictReader(open(sys.argv[1])))
@@ -1463,7 +1463,7 @@ print("  softIocPVX at %s records per process." % per_proc)
 try:
     sw = json.load(open(out + "/run.json")).get("software", {})
     if sw.get("pvxs_epics_versions"):
-        print("  Built with %s." % sw["pvxs_epics_versions"].replace(";", ",")[:80])
+        print("  Built with %s." % sw["pvxs_epics_versions"].replace(";", ", ")[:80])
     if sw.get("mimus_sha256"):
         print("  MIMUS binary %s, source %s; softIocPVX binary %s."
               % (sw["mimus_sha256"], sw.get("mimus_source", "?"),
@@ -1476,6 +1476,26 @@ try:
     print("  %s repetitions per point, %s s windows, consumer echo %s."
           % (meta["reps"], meta["window_s"],
              ("every %gs" % meta["echo_s"]) if meta["echo_s"] else "OFF"))
+    # The phases that set their own count, as the points kept show it, in the
+    # order they ran: the count above is not theirs.
+    most = {}
+    for r in rows:
+        try:
+            most[r["phase"]] = max(most.get(r["phase"], 0), int(r["rep"]))
+        except (KeyError, ValueError):
+            pass
+    own = {}
+    for ph, n in most.items():
+        if n != int(meta["reps"]):
+            own.setdefault(n, []).append(ph)
+    if own:
+        def and_(v):
+            return v[0] if len(v) == 1 else ", ".join(v[:-1]) + " and " + v[-1]
+        text = ("Phases that set their own count: "
+                + "; ".join("%s %d" % (and_(v), n)
+                            for n, v in sorted(own.items(), reverse=True)) + ".")
+        for line in textwrap.wrap(text, 74):
+            print("  " + line)
     print("  Every parameter of the run is in run.json beside the csv.")
 except (OSError, ValueError, KeyError):
     print("  (run.json was not written, so the csv does not carry its own")
