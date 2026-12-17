@@ -1749,7 +1749,9 @@ with open(d + "/soak-trend.csv", "w") as f:
 json.dump({"machine": {"cpu": "Rebuilt Model 9000 Sixteen-Thread", "cores_phys": 6,
                        "cpus_logical": 16, "clk_tck": 100},
            "parameters": {"ioc_per_proc": 25000, "drift_rate_hz": 40, "reps": 3,
-                          "window_s": 15, "echo_s": 5}},
+                          "window_s": 15, "echo_s": 5},
+           "software": {"pvxs_epics_versions":
+                        "PVXS 1.5.3 (1.5.3);EPICS 7.0.8.1;libevent 2.1.12-stable"}},
           open(d + "/run.json", "w"))
 PY
 ( cd "$RB" && md5sum -- * > "$WORK/rebuild.md5" )
@@ -1763,11 +1765,28 @@ after=$(find . -maxdepth 1 -type d -name 'bench-*' | wc -l)
 ( cd "$RB" && md5sum -c --quiet "$WORK/rebuild.md5" >/dev/null 2>&1 ) && [[ "$before" -eq "$after" ]] \
     && ok "and changes nothing: every file of the run is byte for byte as it was, and no new run directory is created" \
     || bad "--report touched the run it was rebuilding, or started a new one"
-RBV=$(python3 - "$WORK/rebuild.txt" "$WORK/rebuild.err" <<'PY'
-import re, sys
+RBV=$(python3 - "$WORK/rebuild.txt" "$WORK/rebuild.err" "$RB/raw.csv" <<'PY'
+import csv, re, sys
 txt = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
 flat = re.sub(r"\s+", " ", txt)
 bad = []
+if "Built with PVXS 1.5.3 (1.5.3), EPICS 7.0.8.1, libevent 2.1.12-stable." not in txt:
+    bad.append("the versions line is not spaced as a list")
+# The run asked for 3 repetitions; a phase whose points went to another count
+# must be named with it, and no phase that ran 3.
+most = {}
+for r in csv.DictReader(open(sys.argv[3])):
+    most[r["phase"]] = max(most.get(r["phase"], 0), int(r["rep"]))
+m = re.search(r"Phases that set their own count: (.*?)\.(?: |$)", flat)
+said = {}
+if m:
+    for part in m.group(1).split("; "):
+        names, n = part.rsplit(" ", 1)
+        for ph in re.split(r", | and ", names):
+            said[ph] = int(n)
+want = {ph: n for ph, n in most.items() if n != 3}
+if want and said != want:
+    bad.append("the phases with their own repetition count read %s, not %s" % (said, want))
 if open(sys.argv[2]).read().strip():
     bad.append("it wrote to stderr")
 for want in ("the cost of delivering one update", "the control: one core",
@@ -1796,7 +1815,7 @@ print("; ".join(bad) if bad else "OK")
 PY
 )
 [[ "$RBV" == OK ]] \
-    && ok "the rebuilt report names the machine the run was measured on, refuses a ratio against a split that delivered nothing, and reads the soak only inside its window" \
+    && ok "the rebuilt report names the machine the run was measured on, the repetitions each phase really ran and the versions it was built with, refuses a ratio against a split that delivered nothing, and reads the soak only inside its window" \
     || bad "the rebuilt report is wrong: $RBV"
 fi
 
