@@ -1374,15 +1374,18 @@ with open(std, "a") as f:
     if new:
         f.write("server,request,pvs,rate_hz,eff_hz,rep,connected,disconnected,"
                 "updates,window_s,active_s,last_update_s,server_cpu,client_cpu,"
-                "settled\n")
-    f.write("%s,%s,%s,%s,%s,%s,%d,%d,%d,%.3f,%d,%s,%s,%s,%d\n" % (
+                "settled,failed,error_kind\n")
+    kinds = d.get("error_kinds") or {}
+    ekind = max(kinds, key=kinds.get) if kinds else ""
+    f.write("%s,%s,%s,%s,%s,%s,%d,%d,%d,%.3f,%d,%s,%s,%s,%d,%d,%s\n" % (
         "mimus" if kind == "mimus" else "softiocpvx", req.replace(",", ";"),
         pvs, rate, eff, rep, d["connected"], d["disconnected"], d["updates"],
         d["window_s"], d["active_s"],
         "" if d["last_update_s"] is None else d["last_update_s"],
         "" if d["server_cpu"] is None else d["server_cpu"],
         "" if d["client_cpu"] is None else d["client_cpu"],
-        1 if d["settled"] else 0))
+        1 if d["settled"] else 0, d.get("failed", d.get("errors", 0)),
+        ekind.replace(",", ";").replace("\n", " ")))
 PY
 }
 
@@ -1742,7 +1745,9 @@ The same points read by pvxmonitor, the PVXS monitor tool: server, the
 pvRequest used (empty = default), channels, rate, connected and disconnected
 channels, updates counted, window, seconds with any update, time of the last
 update in the window, server and client cores, whether the rate settled
-before the window.
+before the window, the channels whose subscription the server answered with
+an error (failed: they deliver nothing, so they are not a slow client), and
+the commonest of those error messages.
 
 ## timing.csv -- phase 14
 

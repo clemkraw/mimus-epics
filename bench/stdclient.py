@@ -8,6 +8,11 @@ pvRequest REQUEST if one is given, waits for the stream to settle as
 consumer.py does, then counts the updates pvxmonitor prints over SECONDS
 along with the cpu of the server processes PIDS (comma separated) and of
 pvxmonitor. Prints one JSON object.
+
+A subscription the server answers with an error is printed by pvxmonitor as
+"<channel> Error <type> : <message>" and delivers nothing after that. Such
+channels are counted apart (failed) with the messages (error_kinds), so that
+a server refusing subscriptions is not read as a client falling behind.
 """
 
 import json, os, resource, select, signal, subprocess, sys, time
@@ -38,6 +43,7 @@ out, err = p.stdout.fileno(), p.stderr.fileno()
 PFX = b"\n" + prefix.encode()
 carry = b""; ecarry = b""
 connected = 0; disconnected = 0; errors = 0; eof = False
+failed = set(); kinds = {}
 watch = [out, err]
 
 
@@ -67,6 +73,12 @@ def pump(timeout):
             connected += done.count(b" Connected to ")
             disconnected += done.count(b" Disconnected")
             errors += done.count(b" Error ")
+            for line in done.split(b"\n"):
+                name, sep, what = line.partition(b" Error ")
+                if sep:
+                    failed.add(name)
+                    k = what.decode("utf-8", "replace").strip()[:160]
+                    kinds[k] = kinds.get(k, 0) + 1
     if out in r:
         c = os.read(out, 1 << 20)
         if not c:
@@ -142,6 +154,8 @@ if c0 is not None and c1 is not None:
     cli_cpu = (c1 - c0) / hz / span + own / span
 print(json.dumps({
     "connected": connected, "disconnected": disconnected, "errors": errors,
+    "failed": len(failed),
+    "error_kinds": dict(sorted(kinds.items(), key=lambda kv: -kv[1])[:3]),
     "subscribe_s": round(subscribe_s, 2), "settled": settled,
     "updates": upd, "window_s": round(span, 3), "active_s": len(active),
     "last_update_s": round(last, 2) if last is not None else None,

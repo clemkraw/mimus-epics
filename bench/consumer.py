@@ -233,6 +233,9 @@ try:
 
     FIELD = b"\x80\x00\x01\x05field\x80\x00\x00"
     t0 = time.time(); subs = []; refused = 0
+    # Subscriptions the server answered with an error status: granted
+    # channels, but no subscription, so neither started nor counted.
+    bad = set()
     # Requests and replies interleave. Sending every create first
     # deadlocks: the replies fill this side's receive buffer while it is
     # still writing, and both ends block in a write.
@@ -261,12 +264,19 @@ try:
         if granted:
             for ctrl, cmd, pl in g:
                 if not ctrl and cmd == 0x0D and pl[4] & 0x08:
+                    # Byte 5 is the status type: 0xFF plain OK, 0 OK and
+                    # 1 warning with a message, 2 error and 3 fatal.
+                    if len(pl) > 5 and pl[5] in (2, 3):
+                        bad.add(struct.unpack_from("<i", pl, 0)[0])
                     n += 1
                     if n == len(granted):
                         break
     subscribe_s = time.time() - t0
-    if not subs:
-        print(json.dumps({"error": "no channels granted", "refused": refused}))
+    nsubs = len(subs) - len(bad)
+    if not nsubs:
+        print(json.dumps({"error": "no channels granted" if not subs
+                          else "every subscription refused",
+                          "refused": refused, "mon_refused": len(bad)}))
         sys.exit(1)
 
     # 0x44 starts a subscription; 0x04 alone is a stop.
@@ -277,7 +287,8 @@ try:
     predrain = 0
     for lo in range(0, len(subs), CHUNK):
         for rid, cid in subs[lo:lo+CHUNK]:
-            send(0x0D, struct.pack("<iiB", cid, rid, 0x44))
+            if rid not in bad:
+                send(0x0D, struct.pack("<iiB", cid, rid, 0x44))
         # Bounded by time, like every socket loop here.
         s.setblocking(False)
         stop = time.time() + 5.0
@@ -329,7 +340,8 @@ try:
 
     if seconds < 0:
         time.sleep(-seconds)
-        print(json.dumps({"subscribed": len(subs), "refused": refused,
+        print(json.dumps({"subscribed": nsubs, "refused": refused,
+                          "mon_refused": len(bad),
                           "bytes": 0, "per_frame": per_frame,
                           "mode_share": round(mode_share, 3), "drained": False,
                           "subscribe_s": round(subscribe_s, 3),
@@ -344,7 +356,8 @@ try:
     # at once.
     if predrain == 0 and calib == 0 and not sizes:
         print(json.dumps({"error": "no data after START",
-                          "subscribed": len(subs), "refused": refused}))
+                          "subscribed": nsubs, "refused": refused,
+                          "mon_refused": len(bad)}))
         sys.exit(1)
 
     target = count * eff
@@ -490,7 +503,8 @@ try:
     if timing:
         extra["timing"] = tsummary()
 
-    print(json.dumps(dict(extra, **{"subscribed": len(subs), "refused": refused,
+    print(json.dumps(dict(extra, **{"subscribed": nsubs, "refused": refused,
+                          "mon_refused": len(bad),
                       "bytes": total, "per_frame": per_frame,
                       "mode_share": round(mode_share, 3), "drained": drained,
                       "flushed": flushed, "predrain": predrain,

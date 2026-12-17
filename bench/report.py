@@ -828,6 +828,25 @@ if one:
 
 # ---- phase 13: the frontier with the reference client
 srows = read_csv("stdclient.csv")
+# A run older than the failed column: pvxmonitor's json still holds its error
+# count, one line per refused channel. The json of a row is the attempt of its
+# point whose update count is the row's.
+for r in srows:
+    if r.get("failed") not in (None, ""):
+        continue
+    q = "".join(re.findall(r"queueSize=(\d+)", r["request"])[:1])
+    pat = "std-%s-q%s-%s-%s-%s-a*.json" % ("mimus" if r["server"] == "mimus" else "ioc",
+                                          q, r["pvs"], r["rate_hz"], r["rep"])
+    for f in glob.glob(os.path.join(out, pat)):
+        try:
+            d = json.load(open(f))
+        except (OSError, ValueError):
+            continue
+        if d.get("updates") == int(r["updates"]):
+            r["failed"] = str(d.get("failed", d.get("errors", 0)))
+            k = d.get("error_kinds") or {}
+            r["error_kind"] = max(k, key=k.get) if k else ""
+            break
 xc = {k[5]: agg(v) for k, v in by.items() if k[0] == "xcheck"}
 if srows or xc:
     def s_share(rs):
@@ -837,6 +856,24 @@ if srows or xc:
             if off:
                 v.append(int(r["updates"]) / off)
         return st.median(v) if v else None
+    def s_failed(rs):
+        return [int(r.get("failed") or 0) for r in rs]
+    def s_share_ok(rs):
+        # The share on the subscriptions the server accepted: a refused one
+        # delivers nothing, whatever the client.
+        v = []
+        for r in rs:
+            off = ((int(r["pvs"]) - int(r.get("failed") or 0))
+                   * float(r["eff_hz"]) * float(r["window_s"]))
+            if off:
+                v.append(int(r["updates"]) / off)
+        return st.median(v) if v else None
+    def s_kind(rs):
+        k = [r.get("error_kind") or "" for r in rs if int(r.get("failed") or 0)]
+        k = [x for x in k if x]
+        return max(set(k), key=k.count) if k else ""
+    def span_(v):
+        return ("%d" % v[0]) if min(v) == max(v) else ("%d to %d" % (min(v), max(v)))
     def s_served(rs):
         v = [min(1.0, int(r["active_s"]) / (int(float(r["window_s"])) + 1))
              for r in rs if float(r["window_s"]) > 0]
@@ -877,11 +914,11 @@ if srows or xc:
                  cell(ours, a["duty"] if a else None),
                  cell(s_share(i0), s_served(i0)), cell(s_share(iq), s_served(iq))))
         verdicts.append((rt, s_share(m), s_rate(m), ours, s_share(i0), s_rate(i0),
-                         s_served(i0), s_share(iq), i0))
+                         s_served(i0), s_share(iq), i0, iq))
     # pvxmonitor can judge the ioc at a rate if it absorbed more from MIMUS
     # there than the ioc sent it.
-    judged = 0
-    for rt, mm, mrate, ours, ip, irate, isv, iq, i0 in verdicts:
+    judged = 0; refusals = []
+    for rt, mm, mrate, ours, ip, irate, isv, iq, i0, iqr in verdicts:
         if ip is None:
             continue
         if mm is None:
@@ -903,11 +940,39 @@ if srows or xc:
             print("    it nearly as much, so this rate cannot tell the server's limit")
             print("    from pvxmonitor's.")
             continue
+        # Refused subscriptions first: they take their channels out of the
+        # comparison, which is then made on the subscriptions accepted.
+        f0, fq = s_failed(i0), s_failed(iqr)
+        ipx, iqx = ip, iq
+        if any(f0) or any(fq):
+            kind = s_kind(i0 + iqr)
+            pvs_ = int(i0[0]["pvs"]) if i0 else int(iqr[0]["pvs"])
+            if any(f0):
+                ipx = s_share_ok(i0)
+                print("    softIocPVX answered %s of the %d subscriptions with an error,"
+                      % (span_(f0), pvs_))
+                print("      and those channels sent nothing; on the subscriptions it")
+                print("      accepted, pvxmonitor read %.0f%%." % (ipx * 100))
+                refusals.append(ipx)
+            if any(fq) and iqr:
+                iqx = s_share_ok(iqr)
+                print("      With a monitor queue of %s: %s refused, %.0f%% read on the others."
+                      % (qsize, span_(fq), iqx * 100))
+                refusals.append(iqx)
+            if kind:
+                print("      The error: %s" % kind)
+            else:
+                print("      This run counted the error messages without keeping them.")
         if ours is not None:
-            agree = abs(ours - ip) <= max(0.05, 0.10 * max(ours, ip))
-            print("    The two clients see softIocPVX %s: %.0f%% by this client, %.0f%%"
-                  % ("alike" if agree else "DIFFERENTLY", ours * 100, ip * 100))
-            print("    by pvxmonitor.")
+            agree = abs(ours - ipx) <= max(0.05, 0.10 * max(ours, ipx))
+            if ipx != ip:
+                print("    The two clients see softIocPVX %s on the subscriptions it accepted:"
+                      % ("alike" if agree else "DIFFERENTLY"))
+                print("    %.0f%% by this client, %.0f%% by pvxmonitor." % (ours * 100, ipx * 100))
+            else:
+                print("    The two clients see softIocPVX %s: %.0f%% by this client, %.0f%%"
+                      % ("alike" if agree else "DIFFERENTLY", ours * 100, ipx * 100))
+                print("    by pvxmonitor.")
         else:
             print("    pvxmonitor sees softIocPVX deliver %.0f%%; this client's point"
                   % (ip * 100))
@@ -923,14 +988,22 @@ if srows or xc:
                      else "after %d disconnection(s)" % dis))
         # Only where the ioc fell short: at a rate it serves, a bigger queue
         # changing nothing says nothing about what limits it.
-        if iq is not None and ip < 0.90:
-            moved = abs(iq - ip) > max(0.05, 0.10 * max(iq, ip))
+        if iqx is not None and ipx < 0.90:
+            moved = abs(iqx - ipx) > max(0.05, 0.10 * max(iqx, ipx))
             print("      With a monitor queue of %s it delivered %.0f%%%s"
-                  % (qsize, iq * 100, ", so that queue moves the limit."
+                  % (qsize, iqx * 100, ", so that queue moves the limit."
                      if moved else ": that queue is not what limits it."))
     if verdicts and not judged:
         print("    At no rate here could pvxmonitor be shown not to be the limit, so")
         print("    this phase cannot tell the ioc's limit from the reference client's.")
+    if refusals:
+        if min(refusals) >= 0.95:
+            print("    Every shortfall of softIocPVX by pvxmonitor above is its refused")
+            print("    subscriptions: on the ones it accepted, pvxmonitor read it all. A")
+            print("    refusal is an error the server sent, not a client falling behind.")
+        else:
+            print("    Refused subscriptions explain part of the shortfall only: on the")
+            print("    ones accepted, pvxmonitor still read less than was sent.")
 
 # ---- phase 14: timing
 trows = read_csv("timing.csv")
