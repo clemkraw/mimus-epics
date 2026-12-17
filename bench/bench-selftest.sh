@@ -6,7 +6,7 @@
 #
 # The consumer is the instrument: a fault in it publishes a wrong number with
 # no sign of it. So it is pointed at a fake server whose frame count is
-# arithmetic, in eleven shapes from a steady stream to a silent server; then
+# arithmetic, in twelve shapes from a steady stream to a silent server; then
 # validate reads crafted results, the cpu tracer follows a process of known
 # cost, and the report reads a synthetic run carrying every phase. bench.sh
 # runs this first and does not start if anything fails. About four minutes,
@@ -65,7 +65,9 @@ cat > "$WORK/fake.py" <<'PY'
 
 It answers the handshake, grants every channel, replies to every monitor
 INIT, then pumps updates in the mode it is given: steady, in bursts, behind a
-backlog, silent, or in the sizes of a real profile. It is not a server; it
+backlog, silent, or in the sizes of a real profile. In the refusing mode it
+answers one monitor INIT in four with an error status, as softIocPVX does
+when its INIT reply waits behind a full send buffer. It is not a server; it
 is a known quantity to measure the consumer against.
 """
 import socket, struct, sys, threading, time
@@ -119,7 +121,11 @@ def serve(c):
                 c.sendall(fr(0x07, struct.pack("<ii", cid, cid) + b"\xff"))
             elif cmd == 0x0D:
                 _, rid, sub = struct.unpack("<iiB", pl[:9])
-                if sub & 0x08:
+                if sub & 0x08 and MODE == "refusing" and rid % 4 == 3:
+                    # Status ERROR, its message, an empty call stack.
+                    c.sendall(fr(0x0D, struct.pack("<iB", rid, 0x08)
+                                 + b"\x02\x07refused\x00"))
+                elif sub & 0x08:
                     c.sendall(fr(0x0D, struct.pack("<iB", rid, 0x08) + b"\xff"))
                     subs.append(rid)
                 elif sub == 0x44:
@@ -253,6 +259,9 @@ shape silent     silent     20000 4       100
 # The same stream with the consumer echoing every second (--echo-s): two extra
 # frames a second must not move the count.
 shape echoing    steady     20000 "$WIN"  100 40 2 12 1
+# A server that refuses a quarter of the subscriptions: they are not counted
+# as subscribed, so the validator rejects the point instead of publishing it.
+shape refusing   refusing   20000 "$WIN"  100
 
 python3 - "$WORK" "$CHAN" "$GAPON" "$GAPOFF" "$GAPW" "$QUICK" <<'PY' > "$WORK/verdicts"
 import json, os, sys
@@ -281,6 +290,7 @@ def el(n):
 s, b, w, q = load("steady"), load("backlog"), load("slow"), load("silent")
 m = load("mixed"); big = load("bigbacklog"); st = load("starved")
 bl = load("blocky"); gp = load("gappy"); fa = load("facility")
+rf = load("refusing")
 out = []
 
 
@@ -323,6 +333,12 @@ if "error" not in s and "error" not in b:
     rate = sb / 41.0 / max(s.get("window_s", 1), 1e-9)
     check(abs(rate - 20000) / 20000 < 0.02,
           "steady: measured %.0f frames/s against 20000 offered" % rate)
+
+check("error" not in rf and rf.get("mon_refused") == chan // 4
+      and rf.get("subscribed") == chan - chan // 4,
+      "refusing: a subscription answered with an error status is refused, not "
+      "subscribed (%s refused, %s subscribed of %d)"
+      % (rf.get("mon_refused"), rf.get("subscribed"), chan))
 
 if "error" not in w:
     rate = w.get("bytes", 0) / 41.0 / max(w.get("window_s", 1), 1e-9)
@@ -1344,6 +1360,54 @@ grep -qF "At 5 Hz (pvxmonitor's own capacity was not measured):" "$WORK/rep3/out
     || bad "without the MIMUS column the comparison of the ioc's two readings was lost"
 grep -q "Traceback" "$WORK/rep3/out.txt" \
     && bad "the report crashed on a run whose phase 13 had no MIMUS column" \
+    || ok "and it does not crash there"
+# Refused subscriptions. At 2 Hz softIocPVX refuses half the subscriptions to
+# pvxmonitor and serves the other half in full: half the offered load arrives,
+# and that is a server refusing, not a client falling behind. rep4 has the
+# failed column; rep5 is an older run without it, whose pvxmonitor json
+# still holds the count.
+for v in 4 5; do
+    mkdir -p "$WORK/rep$v"
+    cp "$WORK/rep/"*.csv "$WORK/rep$v/" 2>/dev/null
+    cp "$WORK/rep/"srv-*.log "$WORK/rep$v/" 2>/dev/null
+done
+python3 - "$WORK/rep4/stdclient.csv" "$WORK/rep5" <<'PY'
+import json, sys
+p, old = sys.argv[1], sys.argv[2]
+L = open(p).read().splitlines()
+new = [L[0] + ",failed,error_kind"]; keep = [L[0]]
+for l in L[1:]:
+    f = l.split(",")
+    if f[0] == "softiocpvx" and f[1] == "" and f[3] == "2":
+        f[8] = str(10000 * 2 * 40 * 99 // 100)
+        new.append(",".join(f) + ",10000,N4pvxs6client11RemoteErrorE : Monitor Create implied error")
+        keep.append(",".join(f))
+        json.dump({"errors": 10000, "updates": int(f[8])},
+                  open("%s/std-ioc-q-20000-2-%s-a1.json" % (old, f[5]), "w"))
+    else:
+        new.append(l + ",0,"); keep.append(l)
+open(p, "w").write("\n".join(new) + "\n")
+open(old + "/stdclient.csv", "w").write("\n".join(keep) + "\n")
+PY
+for v in 4 5; do
+    RVARGS=("${RARGS[@]}"); RVARGS[0]="$WORK/rep$v/raw.csv"; RVARGS[1]="$WORK/rep$v/rejected.csv"; RVARGS[2]="$WORK/rep$v"
+    python3 "$BDIR/report.py" "${RVARGS[@]}" > "$WORK/rep$v/out.txt" 2>&1
+done
+grep -qF "softIocPVX answered 10000 of the 20000 subscriptions with an error," "$WORK/rep4/out.txt" \
+    && grep -qF "accepted, pvxmonitor read 99%." "$WORK/rep4/out.txt" \
+    && grep -qF "The error: N4pvxs6client11RemoteErrorE : Monitor Create implied error" "$WORK/rep4/out.txt" \
+    && grep -qF "The two clients see softIocPVX alike on the subscriptions it accepted:" "$WORK/rep4/out.txt" \
+    && ok "subscriptions the ioc refused are counted apart, with the error, and the two clients compared on the rest" \
+    || bad "half the subscriptions refused at 2 Hz read as pvxmonitor seeing half as much"
+grep -qF "Every shortfall of softIocPVX by pvxmonitor above is its refused" "$WORK/rep4/out.txt" \
+    && ok "and the report says the shortfall is the refusals, not a slower reader" \
+    || bad "the report did not say the shortfall was the refusals"
+grep -qF "softIocPVX answered 10000 of the 20000 subscriptions with an error," "$WORK/rep5/out.txt" \
+    && grep -qF "This run counted the error messages without keeping them." "$WORK/rep5/out.txt" \
+    && ok "a run older than the failed column gets its refusals from pvxmonitor's json" \
+    || bad "an older run's refusals, still in pvxmonitor's json, were missed"
+grep -q "Traceback" "$WORK/rep4/out.txt" "$WORK/rep5/out.txt" \
+    && bad "the report crashed on refused subscriptions" \
     || ok "and it does not crash there"
 
 # ---- the split sweep. The whole point of phase 10 is to say which of three
