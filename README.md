@@ -98,7 +98,7 @@ Emission runs on a timing wheel. At each tick, the channels due in that bucket h
 Each release has Linux binaries for x86_64 and aarch64. They run on any distribution with glibc 2.17 or later, from CentOS 7 on, and need nothing else:
 
 ```bash
-v=0.1.0; arch=x86_64                 # or aarch64
+v=1.0.0; arch=x86_64                 # or aarch64
 url=https://github.com/clemkraw/mimus-epics/releases/download/v$v
 curl -LO $url/mimus-$v-$arch-linux.tar.gz -LO $url/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
@@ -113,7 +113,7 @@ The same binaries come as a container image, for amd64 and arm64, with the catal
 
 ```bash
 docker run --rm --network host -v "$PWD:/work" --user "$(id -u):$(id -g)" \
-    ghcr.io/clemkraw/mimus-epics:0.1.0 serve --profile profile.json --pvs 100000 --rate-hz 10
+    ghcr.io/clemkraw/mimus-epics:1.0.0 serve --profile profile.json --pvs 100000 --rate-hz 10
 ```
 
 Host networking is the simple case: each virtual IOC listens on a port of its own, and UDP search answers on the host's interfaces. `--user` lets MIMUS write into the directory mounted on `/work`, a profile or a report.
@@ -533,7 +533,7 @@ The [`bench`](bench) directory measures MIMUS against `softIocPVX` on the same m
 |---|---|
 | `bench.sh` | Every measurement behind the published figures, in one run: memory; capacity of MIMUS and of `softIocPVX`; every template; the whole profile on both sides; head to head; subscription; a soak; where `softIocPVX` stops serving (population against rate); records per IOC process; one channel up to ten million updates a second; the reference client (`pvxmonitor`) on both; timing accuracy; interoperability of every template with `pvxinfo`, `pvxget` and `pvxmonitor`; and a drift control run last |
 | `consumer.py`, `stdclient.py`, `validate.py`, `report.py` | What `bench.sh` runs: the consumer that counts a window without decoding it, the same count taken through `pvxmonitor`, the check each point passes before it is kept, and the report, which `--report` rebuilds from a run's directory alone |
-| `bench-selftest.sh` | Checks the benchmark's own consumer against a fake server whose true frame count is known, in eleven shapes from a steady stream to a silent server, then the validator, the cpu tracer and the report against inputs whose answer is known. `bench.sh` runs it first and refuses to start if it fails |
+| `bench-selftest.sh` | Checks the benchmark's own consumer against a fake server whose true frame count is known, in twelve shapes from a steady stream to a silent server, then the validator, the cpu tracer and the report against inputs whose answer is known. `bench.sh` runs it first and refuses to start if it fails |
 
 ```bash
 cargo build --release                         # or MIMUS_BIN=/path/to/mimus for a released binary
