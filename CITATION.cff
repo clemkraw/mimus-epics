@@ -1,0 +1,27 @@
+cff-version: 1.2.0
+message: "If you use MIMUS, please cite it as below"
+type: software
+title: "MIMUS: Mirrored IOC Model for Ultra-Scale Simulation of EPICS Control Systems"
+abstract: >-
+  A self-calibrating PVAccess traffic generator for testing EPICS 7 clients
+  at facility scale. MIMUS learns the byte-level shape of the messages a
+  reference softIocPVX emits, verifies that it reproduces them exactly, then
+  replays them at arbitrary scale as a single Rust binary, without EPICS.
+authors:
+  - given-names: Clément
+    family-names: Krawiec
+    orcid: "https://orcid.org/0009-0007-5154-0751"
+version: 1.0.0
+date-released: 2026-12-19
+license: MIT
+repository-code: "https://github.com/clemkraw/mimus-epics"
+keywords:
+  - EPICS
+  - PVAccess
+  - PVXS
+  - control systems
+  - simulation
+  - load testing
+  - load generator
+  - traffic generator
+  - benchmark
