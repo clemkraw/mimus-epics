@@ -25,7 +25,7 @@ toml = { version = "1.2.2", default-features = false, features = ["std", "parse"
 
 [package]
 name = "mimus-epics"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Mirrored IOC Model for Ultra-Scale Simulation of EPICS control systems: a self-calibrating PVAccess traffic generator"
 license = "MIT"
