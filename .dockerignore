@@ -1,8 +1,9 @@
 # What a build from source does not need: history, build output, release
-# output, benchmark runs, and local profiles.
+# output, benchmark runs, published or not, and local profiles.
 .git
 .github
 target
 dist
 bench-*
+results
 *.json

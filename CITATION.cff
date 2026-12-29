@@ -12,6 +12,14 @@ authors:
     family-names: Krawiec
     orcid: "https://orcid.org/0009-0007-5154-0751"
 version: 1.0.0
+doi: 10.5281/zenodo.25427189
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25427189
+    description: Every version; resolves to the latest
+  - type: doi
+    value: 10.5281/zenodo.25427190
+    description: Version 1.0.0
 date-released: 2026-12-19
 license: MIT
 repository-code: "https://github.com/clemkraw/mimus-epics"
