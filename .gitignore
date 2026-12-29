@@ -7,6 +7,10 @@
 /pvxs*.json
 /bench-*/
 
+# Benchmark runs downloaded from Zenodo to check them; see results/README.md
+/results/bench-*/
+/bench-*.zip
+
 # The reference server for images, built where its source is
 /catalogue/ndarray/mimus-ndarray
 
