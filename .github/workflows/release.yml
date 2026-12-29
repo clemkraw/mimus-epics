@@ -89,7 +89,7 @@ jobs:
             name="mimus-$version-$arch-linux"
             mkdir -p "pkg/$name" "dist/docker/${pair##*:}"
             cp "target/$arch-unknown-linux-gnu/release/mimus" "pkg/$name/"
-            cp -r LICENSE README.md catalogue scenarios "pkg/$name/"
+            cp -r LICENSE README.md docs catalogue scenarios "pkg/$name/"
             tar -C pkg --sort=name --mtime="@$epoch" --owner=0 --group=0 --numeric-owner \
               -cf - "$name" | gzip -n -9 > "dist/$name.tar.gz"
             cp "target/$arch-unknown-linux-gnu/release/mimus" "dist/docker/${pair##*:}/mimus"

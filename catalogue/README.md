@@ -213,7 +213,7 @@ It adds to the coverage above the plain union (an NTNDArray's `value`),
 arrays of structures (`dimension`, `attribute`), a variant union inside an
 array of structures (each attribute's `value`), a second top-level stamp,
 and arrays of a hundred kilobytes to megabytes, which calibration keeps
-whole: see [Images and large arrays](../README.md#images-and-large-arrays).
+whole: see [Images and large arrays](../docs/serving.md#images-and-large-arrays).
 
 ## Not covered
 

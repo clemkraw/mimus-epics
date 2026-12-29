@@ -1,4 +1,4 @@
-# The MIMUS image: mimus, the catalogue and the example scenarios.
+# The MIMUS image: mimus, the catalogue, the example scenarios and the documentation.
 #
 # Built from source by default, for the platform it is built on:
 #
@@ -34,6 +34,7 @@ COPY --from=dist --chmod=0755 /${TARGETARCH}/mimus /usr/local/bin/mimus
 COPY catalogue /usr/share/mimus/catalogue
 COPY scenarios /usr/share/mimus/scenarios
 COPY LICENSE README.md /usr/share/doc/mimus/
+COPY docs /usr/share/doc/mimus/docs
 # Any unprivileged user: give `--user "$(id -u):$(id -g)"` to write into a
 # directory mounted from the host.
 USER 10001:10001
